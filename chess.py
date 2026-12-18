@@ -21,6 +21,70 @@ class Chess:
             self.board[6, x] = Pawn("black", x, 6)
             self.board[7, x] = back_row[x]("black", x, 7)
 
+    @classmethod
+    def from_fen(cls, fen):
+        """Build a game from a FEN string (halfmove/fullmove counters are ignored)."""
+        piece_types = {"p": Pawn, "n": Knight, "b": Bishop, "r": Rook, "q": Queen, "k": King}
+        fields = fen.split()
+        placement = fields[0]
+        turn = fields[1] if len(fields) > 1 else "w"
+        castling = fields[2] if len(fields) > 2 else "-"
+        en_passant = fields[3] if len(fields) > 3 else "-"
+
+        game = cls()
+        game.board = np.full((cls.BOARD_SIZE, cls.BOARD_SIZE), None, dtype=object)
+        for rank_index, rank_text in enumerate(placement.split("/")):
+            y = 7 - rank_index
+            x = 0
+            for char in rank_text:
+                if char.isdigit():
+                    x += int(char)
+                    continue
+                color = "white" if char.isupper() else "black"
+                piece = piece_types[char.lower()](color, x, y)
+                piece.has_moved = True
+                game.board[y, x] = piece
+                x += 1
+
+        # This engine tracks castling rights through has_moved on the king and rooks.
+        rights = {"K": ("white", 7), "Q": ("white", 0), "k": ("black", 7), "q": ("black", 0)}
+        for char in castling:
+            if char not in rights:
+                continue
+            color, rook_x = rights[char]
+            row = 0 if color == "white" else 7
+            king, rook = game.board[row, 4], game.board[row, rook_x]
+            if isinstance(king, King) and king.color == color:
+                king.has_moved = False
+            if isinstance(rook, Rook) and rook.color == color:
+                rook.has_moved = False
+
+        game.turn = "white" if turn == "w" else "black"
+        game.en_passant_target = None if en_passant == "-" else game.parse_square(en_passant)
+        return game
+
+    def all_legal_moves(self, color=None):
+        """Every legal move for color (default: side to move) as (old_x, old_y, new_x, new_y)."""
+        color = color or self.turn
+        moves = []
+        for y in range(self.BOARD_SIZE):
+            for x in range(self.BOARD_SIZE):
+                piece = self.board[y, x]
+                if piece is not None and piece.color == color:
+                    for new_x, new_y in self.legal_moves(x, y):
+                        moves.append((x, y, new_x, new_y))
+        return moves
+
+    def is_promotion(self, old_x, old_y, new_x, new_y):
+        piece = self.board[old_y, old_x]
+        last_row = 7 if piece.color == "white" else 0
+        return isinstance(piece, Pawn) and new_y == last_row
+
+    def push(self, old_x, old_y, new_x, new_y, promote_to=None):
+        """Make a move and hand the turn to the other side."""
+        self.move(old_x, old_y, new_x, new_y, promote_to)
+        self.turn = "black" if self.turn == "white" else "white"
+
     def is_square_attacked(self, x, y, by_color):
         for row in range(self.BOARD_SIZE):
             for col in range(self.BOARD_SIZE):
