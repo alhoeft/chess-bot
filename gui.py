@@ -1,4 +1,5 @@
 import tkinter as tk
+from pathlib import Path
 from tkinter import simpledialog
 
 from bots import RandomBot
@@ -9,22 +10,21 @@ from pieces import Bishop, King, Knight, Pawn, Queen, Rook
 
 class ChessGUI:
     LIGHT_SQUARE = "#EBEBEB"
-    DARK_SQUARE = "#030027"
+    DARK_SQUARE = "#4a5078"
     SELECTED_SQUARE = "#efef85"
     LEGAL_SQUARE = "#87cfbe"
-    PIECE_SYMBOLS = {
-        ("white", Pawn): "\u2659",
-        ("white", Knight): "\u2658",
-        ("white", Bishop): "\u2657",
-        ("white", Rook): "\u2656",
-        ("white", Queen): "\u2655",
-        ("white", King): "\u2654",
-        ("black", Pawn): "\u265f",
-        ("black", Knight): "\u265e",
-        ("black", Bishop): "\u265d",
-        ("black", Rook): "\u265c",
-        ("black", Queen): "\u265b",
-        ("black", King): "\u265a",
+    # Piece images live in assets/pieces/<set>/<size>/<color><letter>.png,
+    # for example assets/pieces/cburnett/48/wN.png. To use your own images,
+    # add a folder with the same file names and set PIECE_SET to its name.
+    PIECE_SET = "mpchess"
+    PIECE_DIR = Path(__file__).resolve().parent / "assets" / "pieces"
+    PIECE_LETTERS = {
+        Pawn: "P",
+        Knight: "N",
+        Bishop: "B",
+        Rook: "R",
+        Queen: "Q",
+        King: "K",
     }
 
     def __init__(self, root):
@@ -46,9 +46,31 @@ class ChessGUI:
         self.legal_destinations = []
         self.game_over = False
         self.buttons = {}
+        self.piece_images = self.load_piece_images()
+        self.blank_image = tk.PhotoImage(width=1, height=1)
 
         self.show_start_screen()
         self.center_window()
+
+    def load_piece_images(self):
+        """Load the piece set at the largest size that fits a square."""
+        set_dir = self.PIECE_DIR / self.PIECE_SET
+        sizes = sorted(
+            int(folder.name)
+            for folder in set_dir.iterdir()
+            if folder.is_dir() and folder.name.isdigit()
+        )
+        if not sizes:
+            raise FileNotFoundError(f"No piece images found in {set_dir}")
+        fitting = [size for size in sizes if size <= self.square_size]
+        size_dir = set_dir / str(fitting[-1] if fitting else sizes[0])
+
+        images = {}
+        for color in ("white", "black"):
+            for piece_type, letter in self.PIECE_LETTERS.items():
+                path = size_dir / f"{color[0]}{letter}.png"
+                images[(color, piece_type)] = tk.PhotoImage(file=str(path))
+        return images
 
     def clear_window(self):
         for widget in self.root.winfo_children():
@@ -120,7 +142,7 @@ class ChessGUI:
                 square.grid(row=display_row + 2, column=display_x + 1)
                 button = tk.Button(
                     square,
-                    font=("DejaVu Sans Mono", max(16, self.square_size // 2), "bold"),
+                    image=self.blank_image,
                     command=lambda x=x, y=y: self.on_square_click(x, y),
                     relief=tk.FLAT,
                     borderwidth=0,
@@ -143,11 +165,10 @@ class ChessGUI:
         for (x, y), button in self.buttons.items():
             piece = self.game.board[y, x]
             if piece is None:
-                button.configure(text="", fg="black")
+                button.configure(image=self.blank_image)
             else:
                 button.configure(
-                    text=self.PIECE_SYMBOLS[(piece.color, type(piece))],
-                    fg="#707070",
+                    image=self.piece_images[(piece.color, type(piece))]
                 )
 
             background = self.LIGHT_SQUARE if (x + y) % 2 else self.DARK_SQUARE
@@ -155,15 +176,9 @@ class ChessGUI:
                 background = self.LEGAL_SQUARE
             if (x, y) == self.selected_square:
                 background = self.SELECTED_SQUARE
-            button.configure(
-                bg=background,
-                activebackground=background,
-                disabledforeground=button.cget("fg"),
-            )
-            if self.game_over:
-                button.configure(state=tk.DISABLED)
-            else:
-                button.configure(state=tk.NORMAL)
+            # Clicks are ignored once the game is over (see on_square_click),
+            # so the buttons stay enabled and the pieces are not greyed out.
+            button.configure(bg=background, activebackground=background)
 
     def update_status(self, message=None):
         if message:

@@ -20,7 +20,7 @@ Plain Python, no package, run from the repo root. Python 3.14, Tkinter, and `req
 | `pieces.py` | `Piece` base class and `Rook`, `Bishop`, `Queen`, `Knight`, `King`, `Pawn`. Each piece stores its own `color`, `x_pos`, `y_pos`, `has_moved` and returns pseudo-legal target squares from `get_moves(board, en_passant_target)`. |
 | `game.py` | `Chess` class: board setup, `move()` (handles castling, en passant, promotion), `legal_moves(x, y)`, check detection, checkmate/stalemate in `winning_eval()`, and a text game in `play()`. |
 | `bots.py` | Bot strategies. Currently only `RandomBot`. |
-| `gui.py` | Tkinter GUI: human picks a color and plays against a bot (`RandomBot`). |
+| `gui.py` | Tkinter GUI: human picks a color and plays against a bot (`RandomBot`). Pieces are PNG images from `assets/pieces/<set>/<size>/` (`PIECE_SET` picks the set; see `assets/pieces/README.md`). |
 | `knowledge.py` | Opening book (Polyglot) and Syzygy tablebase lookups via python-chess. `Knowledge().lookup(game)` returns a move or `None`; the GUI and `uci.py` try it before asking the bot. Data files go in `data/` (not committed, see `data/README.md`). |
 | `uci.py` | UCI front end (`python uci.py`) so match runners (fastchess, cutechess-cli), lichess-bot and chess GUIs can drive the bot. |
 | `perft.py` | Perft node counter for checking move generation: `python perft.py <depth> ["<fen>"]`. |
