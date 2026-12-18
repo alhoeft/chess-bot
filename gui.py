@@ -10,13 +10,13 @@ from pieces import Bishop, King, Knight, Pawn, Queen, Rook
 
 class ChessGUI:
     LIGHT_SQUARE = "#EBEBEB"
-    DARK_SQUARE = "#030027"
+    DARK_SQUARE = "#020019"
     SELECTED_SQUARE = "#efef85"
     LEGAL_SQUARE = "#87cfbe"
     # Piece images live in assets/pieces/<set>/<size>/<color><letter>.png,
     # for example assets/pieces/cburnett/48/wN.png. To use your own images,
     # add a folder with the same file names and set PIECE_SET to its name.
-    PIECE_SET = "cburnett"
+    PIECE_SET = "mpchess"
     PIECE_DIR = Path(__file__).resolve().parent / "assets" / "pieces"
     PIECE_LETTERS = {
         Pawn: "P",
