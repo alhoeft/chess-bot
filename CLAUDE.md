@@ -17,15 +17,19 @@ Plain Python, no package, run from the repo root. Python 3.14, Tkinter, and `req
 
 | File | What it does |
 |---|---|
-| `position.py` | Fast rules core for search: `Position` with a 120-square integer mailbox, `legal_moves()`, `make(move)` / `unmake()`, `is_attacked()`, FEN in/out, and `perft()`. About 1.7M perft nodes/s (bulk-counted). |
+| `position.py` | Fast rules core for search: `Position` with a 120-square integer mailbox, `legal_moves()`, `make(move)` / `unmake()`, `is_attacked()`, FEN in/out, and `perft()`. make/unmake also update a Zobrist `hash` and the eval sums (`mg`, `eg`, `phase`). Also `make_null()`, `pseudo_captures()`, `is_repetition()`. About 1.5M perft nodes/s (bulk-counted). |
+| `evaluation.py` | `evaluate(position)`: material + piece-square tables (PeSTO), tapered middlegame/endgame, from the side to move's view. O(1) because Position keeps the sums incrementally. |
+| `search.py` | `Searcher.search(position, seconds)`: negamax alpha-beta with PVS, iterative deepening, aspiration windows, quiescence, transposition table, MVV-LVA/killer/history ordering, null move, reverse futility, LMR, check extension, repetition and 50-move draws. About 170k nodes/s. |
 | `game.py` | `Chess` class: friendly `(x, y)` wrapper around `Position` used by the GUI, text game and `uci.py` (`legal_moves(x, y)`, `push()`, `winning_eval()`, `board[y, x]` grid of `Piece` objects, text game in `play()`). |
 | `pieces.py` | `Piece` display classes (`Rook`, `Bishop`, `Queen`, `Knight`, `King`, `Pawn`) with `color`, `x_pos`, `y_pos`. Used for GUI images and to name promotion choices; no move logic. |
-| `bots.py` | Bot strategies. Currently only `RandomBot`. |
-| `gui.py` | Tkinter GUI: human picks a color and plays against a bot (`RandomBot`). Pieces are PNG images from `assets/pieces/<set>/<size>/` (`PIECE_SET` picks the set; see `assets/pieces/README.md`). |
+| `bots.py` | Bot strategies: `SearchBot` (uses `search.py`, default 5 s per move, hard cap 50 s) and `RandomBot`. |
+| `gui.py` | Tkinter GUI: human picks a color and plays against `SearchBot` (`BOT_MOVE_TIME`, searched in a background thread). Pieces are PNG images from `assets/pieces/<set>/<size>/` (`PIECE_SET` picks the set; see `assets/pieces/README.md`). |
 | `knowledge.py` | Opening book (Polyglot) and Syzygy tablebase lookups via python-chess. `Knowledge().lookup(game)` returns a move or `None`; the GUI and `uci.py` try it before asking the bot. Data files go in `data/` (not committed, see `data/README.md`). |
 | `uci.py` | UCI front end (`python uci.py`) so match runners (fastchess, cutechess-cli), lichess-bot and chess GUIs can drive the bot. |
+| `match.py` | In-process games between two bots with a score and Elo estimate: `python match.py search random --games 20 --time 0.2`. |
+| `bench.py` | Search speed benchmark: depth and nodes/s on fixed positions: `python bench.py 1 5`. |
 | `perft.py` | Perft node counter for checking move generation: `python perft.py <depth> ["<fen>"]`. |
-| `tests/` | `unittest` suite: perft, UCI protocol, FEN round trips, book and tablebase lookups (tiny KQvK/KRvK tables in `tests/data/syzygy`). |
+| `tests/` | `unittest` suite: perft, search (mates, tactics, time budget), incremental hash/eval, UCI protocol, FEN round trips, book and tablebase lookups (tiny KQvK/KRvK tables in `tests/data/syzygy`). |
 
 Run:
 
@@ -47,15 +51,16 @@ No CI yet. Run the tests before every commit.
 - Colors are the strings `"white"` and `"black"`. `Chess.turn` holds the side to move. `Chess.push()` makes a move and flips the turn; the GUI and the text game both use it.
 - `Chess.from_fen(fen)` builds a position and `to_fen()` exports one (with halfmove and fullmove counters); `Chess.all_legal_moves()` lists the side to move's legal moves, with each promotion listed once.
 - A move is a tuple `(old_x, old_y, new_x, new_y)` (`Move` alias in `bots.py`). Promotion defaults to queen when `promote_to` is `None`.
-- Bot interface: a class with `choose_move(self, legal_moves: list[Move]) -> Move`. The GUI builds the legal move list and calls it. A searching bot will need the game state too, so this interface is expected to change.
+- Bot interface: `choose_move(self, game, time_limit=None) -> int`, where `game` is a `Chess` and the result is a `position.py` move int; play it with `game.push_move(move)`.
+- Scores are centipawns from the side to move's view; mate scores are `MATE - ply` (`search.MATE_BOUND` separates them).
 - Style: PEP 8, 4-space indents, classes in CamelCase, methods in snake_case, type hints used lightly. Keep new code in the same style.
 
 ### Known limitations (relevant to strength and speed)
 
-- Move generation is pure Python, about 1.7M perft nodes/s bulk-counted (1M/s with a make/unmake per node). Evaluation will now be the main cost in search.
-- No draw rules yet: threefold repetition, insufficient material. `Position.halfmove` is tracked, but nothing ends the game on the 50-move rule yet.
-- No position hashing (Zobrist) yet; it belongs in `Position.make`/`unmake` when search needs a transposition table.
-- `uci.py` ignores the clock and answers `go` immediately; a searching bot must add time management.
+- Search is pure Python at about 170k nodes/s: depth 8-9 in 1 s and 11-13 in 15 s in middlegames. Node speed and pruning are the main levers now.
+- Evaluation is PST-only: no pawn structure, king safety, mobility or passed-pawn terms yet.
+- Time management is simple: `uci.py` spends remaining/30 + 3/4 of the increment (at most a third of the clock, capped at 50 s); the search stops starting new iterations after half the budget.
+- `Chess.winning_eval()` now ends games on threefold repetition, the 50-move rule and insufficient material (K vs K, K+minor vs K).
 - `import chess` means the python-chess library. Our own game module is `game.py`; never name a file `chess.py` again.
 
 ## Working rules for Claude
@@ -64,6 +69,7 @@ No CI yet. Run the tests before every commit.
 - Respect the time limit in any search code: use iterative deepening with a time check, never a fixed depth that can blow past the budget.
 - Verify move generation changes with perft counts from the standard positions before trusting them.
 - Keep the GUI working; it is how Addie plays against the bot.
+- Run `python bench.py 1` before and after speed changes, and `python match.py` (or fastchess on two `uci.py` copies) for strength changes.
 
 ## Plan and key decisions
 
@@ -74,3 +80,4 @@ _To be filled in as planning progresses. Record each decision with a date and a 
 - 2026-12-18: Move generation verified correct by perft on the five standard positions (depth 3 to 4). Speed is the next bottleneck before real time controls.
 - 2026-12-18: Opening book (Polyglot) and endgame tablebases (Syzygy, 3-4-5 piece) handle the start and end of the game, so search effort goes to the middlegame. Renamed `chess.py` to `game.py` so python-chess can be used to read them. Next: speed up move generation.
 - 2026-12-18: Own fast move generator (`position.py`: integer mailbox, make/unmake, pin-aware legality) instead of python-chess internally, so the core stays ours and search can update eval/hash inside make/unmake. Perft went from ~7k to ~1.7M nodes/s and matches python-chess on 57k random-game positions. Next: alpha-beta search with iterative deepening.
+- 2026-12-18: First search bot: negamax alpha-beta (PVS, iterative deepening, quiescence, TT, killers/history, null move, LMR) with PeSTO piece-square evaluation kept incrementally in make/unmake. Beat RandomBot 20-0 at 0.2 s/move; ~170k nodes/s. Next: time management refinements and SPRT matches against this version.

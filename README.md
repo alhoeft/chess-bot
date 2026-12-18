@@ -4,10 +4,12 @@ Independent Project
 Project structure
 - `pieces.py` contains the chess piece classes and movement rules.
 - `game.py` contains the board/game logic and command-line game.
-- `bots.py` contains interchangeable bot move-selection strategies.
+- `bots.py` contains the bots: `SearchBot` (alpha-beta search) and `RandomBot`.
+- `search.py` and `evaluation.py` are the search and the position evaluation; `position.py` is the fast board.
 - `gui.py` contains the simple Tkinter graphical interface.
 - `knowledge.py` plays opening book and endgame tablebase moves (see `data/README.md`).
 - `uci.py` runs the bot as a UCI engine; `perft.py` checks move generation.
+- `match.py` plays bots against each other; `bench.py` measures search speed.
 
 Run the graphical game from the project folder:
 

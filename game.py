@@ -88,6 +88,13 @@ class Chess:
         self.position.make(move)
         self._refresh_board()
 
+    def push_move(self, move):
+        """Make a legal move given as a position.py move int (what bots return)."""
+        if move not in self.position.legal_moves():
+            raise ValueError(f"Illegal move {move}")
+        self.position.make(move)
+        self._refresh_board()
+
     def is_square_attacked(self, x, y, by_color):
         return self.position.is_attacked(square(x, y), SIDES[by_color])
 
@@ -114,12 +121,25 @@ class Chess:
             print()
 
     def winning_eval(self):
+        """Text result if the game is over (checkmate, stalemate or a draw rule), else None."""
         if self.position.legal_moves():
+            if self.position.is_repetition(2):
+                return "draw by threefold repetition"
+            if self.position.halfmove >= 100:
+                return "draw by the 50-move rule"
+            if self.insufficient_material():
+                return "draw by insufficient material"
             return None
         enemy = "black" if self.turn == "white" else "white"
         if self.position.in_check():
             return f"{enemy} wins by checkmate"
         return "draw by stalemate"
+
+    def insufficient_material(self):
+        """True if neither side can mate: only kings, plus at most one knight or bishop in total."""
+        pieces = [abs(code) for code in self.position.board if code and code != 7]
+        minors = [piece for piece in pieces if piece != KING]
+        return not minors or (len(minors) == 1 and minors[0] in (KNIGHT, BISHOP))
 
     def has_legal_moves(self, color=None):
         if color is not None and SIDES[color] != self.position.side:
