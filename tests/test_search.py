@@ -7,9 +7,17 @@ import unittest
 from bots import SearchBot
 from evaluation import evaluate, full_scores
 from game import Chess
+from knowledge import Knowledge
 from position import START_FEN, Position, move_to_uci
 from search import MATE_BOUND, Searcher, format_score
 from uci import UCIEngine, time_budget
+
+
+def engine_without_knowledge(out, **kwargs):
+    """A UCIEngine that always searches: a local data/book.bin or tablebase would otherwise
+    answer the start position before the search runs."""
+    knowledge = Knowledge(book_path="/nonexistent", syzygy_path="/nonexistent")
+    return UCIEngine(out=out, knowledge=knowledge, **kwargs)
 
 
 def best_move(fen, seconds=1.0):
@@ -111,7 +119,7 @@ class BotAndUCITest(unittest.TestCase):
 
     def test_info_lines_and_depth_limit(self):
         out = io.StringIO()
-        engine = UCIEngine(out=out)
+        engine = engine_without_knowledge(out)
         engine.handle("position startpos")
         engine.handle("go depth 3")
         lines = out.getvalue().splitlines()
@@ -120,7 +128,7 @@ class BotAndUCITest(unittest.TestCase):
 
     def test_threaded_stop(self):
         out = io.StringIO()
-        engine = UCIEngine(out=out, threaded=True)
+        engine = engine_without_knowledge(out, threaded=True)
         engine.handle("position startpos")
         start = time.perf_counter()
         engine.handle("go infinite")
