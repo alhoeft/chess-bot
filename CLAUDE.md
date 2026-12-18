@@ -42,7 +42,7 @@ No CI yet. Run the tests before every commit.
 
 - Board is `numpy` 8x8 `object` array of piece instances or `None`, indexed **`board[y, x]`** (row first).
 - `x` = file (0 = a, 7 = h), `y` = rank (0 = rank 1, white's back row; 7 = black's back row).
-- Colors are the strings `"white"` and `"black"`. `Chess.turn` holds the side to move. `Chess.push()` makes a move and flips the turn; the older `gui.py`/`play()` code calls `move()` and flips `turn` by hand.
+- Colors are the strings `"white"` and `"black"`. `Chess.turn` holds the side to move. `Chess.push()` makes a move and flips the turn; the GUI and the text game both use it.
 - `Chess.from_fen(fen)` builds a position and `to_fen()` exports one (move counters are not tracked); `Chess.all_legal_moves()` lists the side to move's legal moves. Castling rights are stored as `has_moved` on the king and rooks.
 - A move is a tuple `(old_x, old_y, new_x, new_y)` (`Move` alias in `bots.py`). Promotion defaults to queen when `promote_to` is `None`.
 - Bot interface: a class with `choose_move(self, legal_moves: list[Move]) -> Move`. The GUI builds the legal move list and calls it. A searching bot will need the game state too, so this interface is expected to change.

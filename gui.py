@@ -216,10 +216,8 @@ class ChessGUI:
         self.refresh_board()
 
     def make_move(self, old_x, old_y, new_x, new_y):
-        piece = self.game.board[old_y, old_x]
         promote_to = None
-        last_row = 7 if piece.color == "white" else 0
-        if isinstance(piece, Pawn) and new_y == last_row:
+        if self.game.is_promotion(old_x, old_y, new_x, new_y):
             choice = simpledialog.askstring(
                 "Pawn promotion",
                 "Promote to queen, rook, bishop, or knight (Q/R/B/N):",
@@ -236,8 +234,7 @@ class ChessGUI:
         self.finish_move(old_x, old_y, new_x, new_y, promote_to)
 
     def finish_move(self, old_x, old_y, new_x, new_y, promote_to=None):
-        self.game.move(old_x, old_y, new_x, new_y, promote_to)
-        self.game.turn = "black" if self.game.turn == "white" else "white"
+        self.game.push(old_x, old_y, new_x, new_y, promote_to)
         self.selected_square = None
         self.legal_destinations = []
 
@@ -255,13 +252,7 @@ class ChessGUI:
         if self.game_over or self.game.turn != self.bot_color:
             return
 
-        legal_moves = []
-        for y in range(self.game.BOARD_SIZE):
-            for x in range(self.game.BOARD_SIZE):
-                piece = self.game.board[y, x]
-                if piece is not None and piece.color == self.bot_color:
-                    for new_x, new_y in self.game.legal_moves(x, y):
-                        legal_moves.append((x, y, new_x, new_y))
+        legal_moves = self.game.all_legal_moves()
 
         if not legal_moves:
             self.game_over = True
