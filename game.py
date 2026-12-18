@@ -260,15 +260,12 @@ class Chess:
                 print("Illegal move, try again.")
                 continue
 
-            piece = self.board[old_y, old_x]
-            last_row = 7 if piece.color == "white" else 0
             promote_to = None
-            if isinstance(piece, Pawn) and new_y == last_row:
+            if self.is_promotion(old_x, old_y, new_x, new_y):
                 choice = input("Promote to (q, r, b, n): ").strip().lower()
                 promote_to = promotion_choices.get(choice, Queen)
 
-            self.move(old_x, old_y, new_x, new_y, promote_to)
-            self.turn = "black" if self.turn == "white" else "white"
+            self.push(old_x, old_y, new_x, new_y, promote_to)
 
             result = self.winning_eval()
             if result is not None:
