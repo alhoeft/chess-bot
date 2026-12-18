@@ -3,9 +3,11 @@ Independent Project
 
 Project structure
 - `pieces.py` contains the chess piece classes and movement rules.
-- `chess.py` contains the board/game logic and command-line game.
+- `game.py` contains the board/game logic and command-line game.
 - `bots.py` contains interchangeable bot move-selection strategies.
 - `gui.py` contains the simple Tkinter graphical interface.
+- `knowledge.py` plays opening book and endgame tablebase moves (see `data/README.md`).
+- `uci.py` runs the bot as a UCI engine; `perft.py` checks move generation.
 
 Run the graphical game from the project folder:
 
@@ -16,10 +18,13 @@ python gui.py
 Or run the command-line game:
 
 ```powershell
-python chess.py
+python game.py
 ```
 
-The project requires Python, NumPy (`python -m pip install numpy`), and Tkinter.
+The project requires Python, Tkinter, and the packages in `requirements.txt`
+(`python -m pip install -r requirements.txt`).
+
+Run the tests with `python -m unittest`.
 
 Current To-Do
 - make chess functional game

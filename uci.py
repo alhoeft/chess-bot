@@ -6,7 +6,8 @@ Protocol reference: https://backscattering.de/chess/uci/
 import sys
 
 from bots import RandomBot
-from chess import Chess
+from game import Chess
+from knowledge import Knowledge
 from pieces import Bishop, Knight, Queen, Rook
 
 ENGINE_NAME = "chess-bot"
@@ -53,9 +54,10 @@ def parse_position(tokens):
 
 
 class UCIEngine:
-    def __init__(self, bot=None, out=sys.stdout):
+    def __init__(self, bot=None, out=sys.stdout, knowledge=None):
         self.bot = bot or RandomBot()
         self.out = out
+        self.knowledge = knowledge or Knowledge()
         self.game = Chess()
 
     def send(self, line):
@@ -92,6 +94,12 @@ class UCIEngine:
         legal_moves = self.game.all_legal_moves()
         if not legal_moves:
             return "0000"
+        known = self.knowledge.lookup(self.game)
+        if known is not None:
+            move, promote_to, source = known
+            self.send(f"info string {source} move")
+            letter = {Queen: "q", Rook: "r", Bishop: "b", Knight: "n"}.get(promote_to, "q")
+            return move_to_uci(self.game, move, letter)
         move = self.bot.choose_move(legal_moves)
         return move_to_uci(self.game, move)
 

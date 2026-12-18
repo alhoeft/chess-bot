@@ -1,4 +1,4 @@
-﻿import copy
+import copy
 
 import numpy as np
 
@@ -62,6 +62,44 @@ class Chess:
         game.turn = "white" if turn == "w" else "black"
         game.en_passant_target = None if en_passant == "-" else game.parse_square(en_passant)
         return game
+
+    def to_fen(self):
+        """FEN for the current position. Move counters are not tracked, so they are written as 0 1."""
+        letters = {Pawn: "p", Knight: "n", Bishop: "b", Rook: "r", Queen: "q", King: "k"}
+        ranks = []
+        for y in range(7, -1, -1):
+            text, empty = "", 0
+            for x in range(self.BOARD_SIZE):
+                piece = self.board[y, x]
+                if piece is None:
+                    empty += 1
+                    continue
+                if empty:
+                    text += str(empty)
+                    empty = 0
+                letter = letters[type(piece)]
+                text += letter.upper() if piece.color == "white" else letter
+            if empty:
+                text += str(empty)
+            ranks.append(text)
+
+        castling = ""
+        for color, row, side_letters in (("white", 0, "KQ"), ("black", 7, "kq")):
+            king = self.board[row, 4]
+            if not isinstance(king, King) or king.color != color or king.has_moved:
+                continue
+            for rook_x, letter in ((7, side_letters[0]), (0, side_letters[1])):
+                rook = self.board[row, rook_x]
+                if isinstance(rook, Rook) and rook.color == color and not rook.has_moved:
+                    castling += letter
+
+        en_passant = "-"
+        if self.en_passant_target is not None:
+            x, y = self.en_passant_target
+            en_passant = f"{self.FILES[x]}{y + 1}"
+
+        turn = "w" if self.turn == "white" else "b"
+        return f"{'/'.join(ranks)} {turn} {castling or '-'} {en_passant} 0 1"
 
     def all_legal_moves(self, color=None):
         """Every legal move for color (default: side to move) as (old_x, old_y, new_x, new_y)."""

@@ -2,7 +2,8 @@ import tkinter as tk
 from tkinter import simpledialog
 
 from bots import RandomBot
-from chess import Chess
+from game import Chess
+from knowledge import Knowledge
 from pieces import Bishop, King, Knight, Pawn, Queen, Rook
 
 
@@ -40,6 +41,7 @@ class ChessGUI:
         self.player_color = None
         self.bot_color = None
         self.bot = None
+        self.knowledge = Knowledge()
         self.selected_square = None
         self.legal_destinations = []
         self.game_over = False
@@ -251,6 +253,12 @@ class ChessGUI:
             result = self.game.winning_eval()
             self.update_status(result or "Game over")
             self.refresh_board()
+            return
+
+        known = self.knowledge.lookup(self.game)
+        if known is not None:
+            (old_x, old_y, new_x, new_y), promote_to, _source = known
+            self.finish_move(old_x, old_y, new_x, new_y, promote_to)
             return
 
         if self.bot is None:

@@ -1,0 +1,2 @@
+numpy
+chess  # python-chess: opening book and tablebase reading

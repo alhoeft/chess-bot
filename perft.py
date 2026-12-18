@@ -9,7 +9,7 @@ import copy
 import sys
 import time
 
-from chess import Chess
+from game import Chess
 from pieces import Bishop, Knight, Queen, Rook
 
 PROMOTION_PIECES = (Queen, Rook, Bishop, Knight)
