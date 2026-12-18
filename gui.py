@@ -10,7 +10,7 @@ from pieces import Bishop, King, Knight, Pawn, Queen, Rook
 
 class ChessGUI:
     LIGHT_SQUARE = "#EBEBEB"
-    DARK_SQUARE = "#020019"
+    DARK_SQUARE = "#4a5078"
     SELECTED_SQUARE = "#efef85"
     LEGAL_SQUARE = "#87cfbe"
     # Piece images live in assets/pieces/<set>/<size>/<color><letter>.png,
