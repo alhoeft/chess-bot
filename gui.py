@@ -14,7 +14,7 @@ class ChessGUI:
     SELECTED_SQUARE = "#efef85"
     LEGAL_SQUARE = "#87cfbe"
     # Piece images live in assets/pieces/<set>/<size>/<color><letter>.png,
-    # for example assets/pieces/cburnett/48/wN.png. To use your own images,
+    # for example assets/pieces/mpchess/48/wN.png. To use your own images,
     # add a folder with the same file names and set PIECE_SET to its name.
     PIECE_SET = "mpchess"
     PIECE_DIR = Path(__file__).resolve().parent / "assets" / "pieces"
