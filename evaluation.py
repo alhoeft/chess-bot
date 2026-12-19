@@ -223,7 +223,9 @@ ROOK_HALF_OPEN = (11, 20)
 
 PAWN_CACHE = {}
 KING_CACHE = {}
-CACHE_MAX = 1 << 18
+# Entries hold only ints and tuples, so Python's garbage collector stops tracking them; with
+# lists inside, full collections over a big cache took long enough to lose games on time.
+CACHE_MAX = 1 << 17
 
 # Keys that mix the king squares into the pawn hash for KING_CACHE.
 _king_rng = __import__("random").Random(20261219)
@@ -300,8 +302,9 @@ def pawn_terms(board):
                 bonus = ROOK_HALF_OPEN if enemy[f] else ROOK_OPEN
                 mg_bonus[f] = bonus[0] * side
                 eg_bonus[f] = bonus[1] * side
-        rook_files += [mg_bonus, eg_bonus]
-    return mg, eg, passers, white, black, rook_files
+        rook_files += [tuple(mg_bonus), tuple(eg_bonus)]
+    return (mg, eg, tuple(passers), tuple(map(tuple, white)), tuple(map(tuple, black)),
+            tuple(rook_files))
 
 
 def king_terms(entry, white_king, black_king):
