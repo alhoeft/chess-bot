@@ -82,7 +82,7 @@ class IncrementalStateTest(unittest.TestCase):
         self.assertLess(doubled, healthy)
         passer = evaluate(Position("4k3/8/8/8/P7/8/8/4K3 w - - 0 1"))
         far = evaluate(Position("4k3/P7/8/8/8/8/8/4K3 w - - 0 1"))
-        self.assertGreater(far - passer, 150)
+        self.assertGreater(far - passer, 100)
         # Bishop pair beats bishop and knight.
         pair = evaluate(Position("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"))
         mixed = evaluate(Position("4k3/8/8/8/8/8/8/2B1KN2 w - - 0 1"))

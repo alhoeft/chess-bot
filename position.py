@@ -10,7 +10,7 @@ Sides are WHITE = 1 and BLACK = -1, so `piece * side > 0` means "my piece".
 A move is an int: from | to << 7 | promotion piece type << 14 | flag << 17.
 
 make/unmake also keep a Zobrist hash (`hash`, for the transposition table and repetition checks)
-and the evaluation sums (`mg`, `eg`, `phase`, see evaluation.py) up to date, plus a pawn-and-king
+and the evaluation sums (`mg`, `eg`, `phase`, see evaluation.py) up to date, plus a pawn-only
 hash (`pawn_hash`, key of evaluation.py's pawn cache) and a material signature (`material`, piece
 counts in 4-bit fields, see evaluation.MATERIAL).
 """
@@ -195,11 +195,11 @@ class Position:
         return key ^ ZOBRIST_CASTLING[self.castling] ^ ZOBRIST_EP[self.ep]
 
     def compute_pawn_hash(self):
-        """Zobrist hash of the pawns and kings only (make/unmake update it incrementally)."""
+        """Zobrist hash of the pawns only (make/unmake update it incrementally)."""
         key = 0
         for sq in SQUARES:
             piece = self.board[sq]
-            if piece == PAWN or piece == -PAWN or piece == KING or piece == -KING:
+            if piece == PAWN or piece == -PAWN:
                 key ^= ZOBRIST[piece][sq]
         return key
 
@@ -435,7 +435,7 @@ class Position:
         mg += MG[piece][to_sq] - MG[piece][from_sq]
         eg += EG[piece][to_sq] - EG[piece][from_sq]
         kind = piece * side
-        if kind == PAWN or kind == KING:
+        if kind == PAWN:
             pawn_key ^= zp[from_sq] ^ zp[to_sq]
         if captured:
             key ^= ZOBRIST[captured][to_sq]

@@ -189,91 +189,121 @@ B_PIECES_MASK = 0xFFFF << 32
 TEMPO = 10  # small bonus for the side to move
 
 # ---- Pawn structure and king terms ------------------------------------------------------
-# These depend only on where the pawns and kings stand, so they are cached by
-# Position.pawn_hash (pawns and kings only); most positions in a search hit the cache.
-# Values are (middlegame, endgame) centipawns, added on top of the PeSTO tables.
+# Pawn structure depends only on the pawns, so it is cached by Position.pawn_hash (a Zobrist
+# hash of the pawns only). The terms that also depend on the kings (shelter, king distance to
+# passed pawns) are cached a second time under the pawn hash combined with both king squares.
+# Most positions in a search hit both caches. Values are (middlegame, endgame) centipawns,
+# added on top of the PeSTO tables.
 
-BISHOP_PAIR = (30, 50)
-DOUBLED = (-10, -20)  # per extra pawn on a file
-ISOLATED = (-10, -15)
+# The values were fitted by Texel tuning (logistic regression of game results on 1.4M quiet
+# positions from the zurichess quiet-labeled set) with the PeSTO tables held fixed. The pawn
+# tables already reward advanced pawns, so the passed pawn bonuses by rank come out small or
+# negative; most of a passer's value is in the king distance terms.
+BISHOP_PAIR = (18, 36)
+DOUBLED = (-8, -23)  # per extra pawn on a file
+ISOLATED = (-5, -5)
 # Passed pawn bonus by relative rank (0 = own back rank, 7 = promotion rank).
-PASSED_MG = (0, 0, 5, 10, 20, 35, 55, 0)
-PASSED_EG = (0, 10, 15, 25, 45, 75, 120, 0)
+PASSED_MG = (0, -5, -12, -16, 5, -4, -35, 0)
+PASSED_EG = (0, -4, 0, 1, 7, 7, -28, 0)
 # Endgame: enemy king far from the passer's stop square is good, own king far is bad.
-PASSED_KING_ENEMY = 5
-PASSED_KING_OWN = 2
+PASSED_KING_ENEMY = 11
+PASSED_KING_OWN = 6
 PASSED_KING_WEIGHT = (0, 0, 0, 1, 2, 3, 4, 0)
 # Pawn defended by another pawn or standing next to one, by relative rank.
-CONNECTED = (0, 3, 4, 6, 10, 18, 30, 0)
+CONNECTED_MG = (0, 7, 8, 9, 15, 19, 60, 0)
+CONNECTED_EG = (0, -4, 3, -2, -2, 0, 20, 0)
 # Middlegame king shelter: own pawns on the king's file and the files next to it.
-SHIELD_BY_DISTANCE = (0, 0, -8, -18)  # nearest own pawn 1, 2, 3 ranks ahead of the king
-SHIELD_MISSING = -28  # no own pawn ahead on that file (or 4+ ranks away)
-SHIELD_OPEN = -12  # extra when the file has no pawns at all
+SHIELD_BY_DISTANCE = (0, 4, 0, -6)  # nearest own pawn 1, 2, 3 ranks ahead of the king
+SHIELD_MISSING = -7  # no own pawn ahead on that file (or 4+ ranks away)
+SHIELD_OPEN = -22  # extra when the file has no pawns at all
 
 PAWN_CACHE = {}
-PAWN_CACHE_MAX = 1 << 18
+KING_CACHE = {}
+CACHE_MAX = 1 << 18
+
+# Keys that mix the king squares into the pawn hash for KING_CACHE.
+_king_rng = __import__("random").Random(20261219)
+KING_KEY_WHITE = [_king_rng.getrandbits(64) for _ in range(120)]
+KING_KEY_BLACK = [_king_rng.getrandbits(64) for _ in range(120)]
+del _king_rng
+
+# Chebyshev distance between two mailbox squares.
+DISTANCE = [[max(abs(a % 10 - b % 10), abs(a // 10 - b // 10)) for b in range(120)]
+            for a in range(120)]
 
 
-def _distance(a, b):
-    return max(abs(a % 10 - b % 10), abs(a // 10 - b // 10))
-
-
-def pawn_king_terms(board, white_king, black_king):
-    """(mg, eg) from white's point of view for pawn structure, passed pawns and king shelter."""
-    # Ranks (0..7) of each side's pawns, per file; file index = sq % 10 (1..8), 0 and 9 stay empty.
+def pawn_terms(board):
+    """Pawn structure from white's point of view: (mg, eg, passers, white files, black files).
+    passers lists (square, relative rank, side) of passed pawns; files[f] are the ranks of that
+    side's pawns on file f (1..8; 0 and 9 stay empty)."""
     white = [[] for _ in range(10)]
     black = [[] for _ in range(10)]
-    for sq in range(21, 99):
-        piece = board[sq]
-        if piece == 1:
-            white[sq % 10].append(sq // 10 - 2)
-        elif piece == -1:
-            black[sq % 10].append(sq // 10 - 2)
+    # list.index scans in C, which is much faster than a Python loop over the board.
+    for code, files in ((1, white), (-1, black)):
+        index = board.index
+        sq = 20
+        try:
+            while True:
+                sq = index(code, sq + 1, 99)
+                files[sq % 10].append(sq // 10 - 2)
+        except ValueError:
+            pass
+    # Most advanced black pawn and least advanced white pawn per file, for passed pawn tests.
+    black_max = [max(ranks) if ranks else -1 for ranks in black]
+    white_min = [min(ranks) if ranks else 8 for ranks in white]
 
     mg = eg = 0
-    for side, own, enemy, own_king, enemy_king in (
-            (1, white, black, white_king, black_king),
-            (-1, black, white, black_king, white_king)):
+    passers = []
+    for side, own in ((1, white), (-1, black)):
         side_mg = side_eg = 0
         for f in range(1, 9):
             ranks = own[f]
             if not ranks:
                 continue
-            if len(ranks) > 1:
-                side_mg += DOUBLED[0] * (len(ranks) - 1)
-                side_eg += DOUBLED[1] * (len(ranks) - 1)
-            isolated = not own[f - 1] and not own[f + 1]
+            count = len(ranks)
+            if count > 1:
+                side_mg += DOUBLED[0] * (count - 1)
+                side_eg += DOUBLED[1] * (count - 1)
+            if not own[f - 1] and not own[f + 1]:
+                side_mg += ISOLATED[0] * count
+                side_eg += ISOLATED[1] * count
             for y in ranks:
-                rel = y if side == 1 else 7 - y
-                sq = 21 + (f - 1) + 10 * y
-                if isolated:
-                    side_mg += ISOLATED[0]
-                    side_eg += ISOLATED[1]
-                pawn = side
-                if (board[sq - 10 * side - 1] == pawn or board[sq - 10 * side + 1] == pawn
-                        or board[sq - 1] == pawn or board[sq + 1] == pawn):
-                    side_mg += CONNECTED[rel]
-                    side_eg += CONNECTED[rel]
-                # Passed: no enemy pawn ahead on this file or the files next to it.
-                passed = True
-                for ef in (f - 1, f, f + 1):
-                    for ey in enemy[ef]:
-                        if (ey > y) if side == 1 else (ey < y):
-                            passed = False
-                            break
-                    if not passed:
-                        break
+                sq = 20 + f + 10 * y
+                if side == 1:
+                    rel = y
+                    passed = max(black_max[f - 1], black_max[f], black_max[f + 1]) <= y
+                else:
+                    rel = 7 - y
+                    passed = min(white_min[f - 1], white_min[f], white_min[f + 1]) >= y
+                if (board[sq - 10 * side - 1] == side or board[sq - 10 * side + 1] == side
+                        or board[sq - 1] == side or board[sq + 1] == side):
+                    side_mg += CONNECTED_MG[rel]
+                    side_eg += CONNECTED_EG[rel]
                 if passed:
                     side_mg += PASSED_MG[rel]
                     side_eg += PASSED_EG[rel]
-                    weight = PASSED_KING_WEIGHT[rel]
-                    if weight:
-                        stop = sq + 10 * side
-                        side_eg += weight * (PASSED_KING_ENEMY * _distance(enemy_king, stop)
-                                             - PASSED_KING_OWN * _distance(own_king, stop))
-        # King shelter (middlegame only).
-        king_file = own_king % 10
-        king_rank = own_king // 10 - 2
+                    if PASSED_KING_WEIGHT[rel]:
+                        passers.append((sq, rel, side))
+        mg += side_mg * side
+        eg += side_eg * side
+    return mg, eg, passers, white, black
+
+
+def king_terms(entry, white_king, black_king):
+    """(mg, eg) from white's point of view for king shelter and king distance to passed pawns."""
+    mg, eg, passers, white, black = entry
+    for sq, rel, side in passers:
+        stop = sq + 10 * side
+        if side == 1:
+            own_king, enemy_king = white_king, black_king
+        else:
+            own_king, enemy_king = black_king, white_king
+        eg += side * PASSED_KING_WEIGHT[rel] * (PASSED_KING_ENEMY * DISTANCE[enemy_king][stop]
+                                                - PASSED_KING_OWN * DISTANCE[own_king][stop])
+    for side, king, own, enemy in ((1, white_king, white, black), (-1, black_king, black, white)):
+        king_file = king % 10
+        king_rank = king // 10 - 2
+        shelter = 0
         for f in (king_file - 1, king_file, king_file + 1):
             if f < 1 or f > 8:
                 continue
@@ -283,17 +313,16 @@ def pawn_king_terms(board, white_king, black_king):
                 if 0 < ahead < nearest:
                     nearest = ahead
             if nearest <= 3:
-                side_mg += SHIELD_BY_DISTANCE[nearest]
+                shelter += SHIELD_BY_DISTANCE[nearest]
             else:
-                side_mg += SHIELD_MISSING
+                shelter += SHIELD_MISSING
                 if not enemy[f]:
-                    side_mg += SHIELD_OPEN
-        mg += side_mg * side
-        eg += side_eg * side
+                    shelter += SHIELD_OPEN
+        mg += shelter * side
     return mg, eg
 
 
-def evaluate(position):
+def evaluate(position, pawn_cache=PAWN_CACHE, king_cache=KING_CACHE):
     """Score in centipawns from the side to move's point of view."""
     phase = position.phase
     if phase > MAX_PHASE:
@@ -301,13 +330,21 @@ def evaluate(position):
     mg = position.mg
     eg = position.eg
 
-    key = position.pawn_hash
-    terms = PAWN_CACHE.get(key)
+    pawn_key = position.pawn_hash
+    kings = position.kings
+    white_king = kings[1]
+    black_king = kings[-1]
+    key = pawn_key ^ KING_KEY_WHITE[white_king] ^ KING_KEY_BLACK[black_king]
+    terms = king_cache.get(key)
     if terms is None:
-        if len(PAWN_CACHE) >= PAWN_CACHE_MAX:
-            PAWN_CACHE.clear()
-        kings = position.kings
-        terms = PAWN_CACHE[key] = pawn_king_terms(position.board, kings[1], kings[-1])
+        entry = pawn_cache.get(pawn_key)
+        if entry is None:
+            if len(pawn_cache) >= CACHE_MAX:
+                pawn_cache.clear()
+            entry = pawn_cache[pawn_key] = pawn_terms(position.board)
+        if len(king_cache) >= CACHE_MAX:
+            king_cache.clear()
+        terms = king_cache[key] = king_terms(entry, white_king, black_king)
     mg += terms[0]
     eg += terms[1]
 
