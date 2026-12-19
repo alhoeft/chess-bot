@@ -87,6 +87,10 @@ class IncrementalStateTest(unittest.TestCase):
         pair = evaluate(Position("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"))
         mixed = evaluate(Position("4k3/8/8/8/8/8/8/2B1KN2 w - - 0 1"))
         self.assertGreater(pair - mixed, 20)
+        # A rook on an open file beats one behind its own pawn.
+        open_file = evaluate(Position("r2qk3/1p6/8/8/8/8/1P6/R2QK3 w - - 0 1"))
+        closed = evaluate(Position("r2qk3/1p6/8/8/8/8/1P6/1R1QK3 w - - 0 1"))
+        self.assertGreater(open_file - closed, 0)
 
     def test_start_position_is_balanced(self):
         self.assertEqual(Position().mg, 0)

@@ -181,6 +181,7 @@ def count_shift(piece):
 
 
 W_BISHOPS, B_BISHOPS = count_shift(3), count_shift(-3)
+W_ROOKS, B_ROOKS = count_shift(4), count_shift(-4)
 # White knights, bishops, rooks, queens are fields 2..5 (bits 8..23); black's are fields 8..11
 # (bits 32..47), because -5 % 13 = 8 and -2 % 13 = 11.
 W_PIECES_MASK = 0xFFFF00
@@ -199,7 +200,7 @@ TEMPO = 10  # small bonus for the side to move
 # positions from the zurichess quiet-labeled set) with the PeSTO tables held fixed. The pawn
 # tables already reward advanced pawns, so the passed pawn bonuses by rank come out small or
 # negative; most of a passer's value is in the king distance terms.
-BISHOP_PAIR = (18, 36)
+BISHOP_PAIR = (18, 40)
 DOUBLED = (-8, -23)  # per extra pawn on a file
 ISOLATED = (-5, -5)
 # Passed pawn bonus by relative rank (0 = own back rank, 7 = promotion rank).
@@ -216,6 +217,9 @@ CONNECTED_EG = (0, -4, 3, -2, -2, 0, 20, 0)
 SHIELD_BY_DISTANCE = (0, 4, 0, -6)  # nearest own pawn 1, 2, 3 ranks ahead of the king
 SHIELD_MISSING = -7  # no own pawn ahead on that file (or 4+ ranks away)
 SHIELD_OPEN = -22  # extra when the file has no pawns at all
+# Rook on a file without own pawns: open (no pawns at all) or half-open (only enemy pawns).
+ROOK_OPEN = (33, 5)
+ROOK_HALF_OPEN = (11, 20)
 
 PAWN_CACHE = {}
 KING_CACHE = {}
@@ -233,9 +237,9 @@ DISTANCE = [[max(abs(a % 10 - b % 10), abs(a // 10 - b // 10)) for b in range(12
 
 
 def pawn_terms(board):
-    """Pawn structure from white's point of view: (mg, eg, passers, white files, black files).
-    passers lists (square, relative rank, side) of passed pawns; files[f] are the ranks of that
-    side's pawns on file f (1..8; 0 and 9 stay empty)."""
+    """Pawn structure from white's point of view: (mg, eg, passers, white files, black files,
+    rook file bonuses). passers lists (square, relative rank, side) of passed pawns; files[f] are
+    the ranks of that side's pawns on file f (1..8; 0 and 9 stay empty)."""
     white = [[] for _ in range(10)]
     black = [[] for _ in range(10)]
     # list.index scans in C, which is much faster than a Python loop over the board.
@@ -286,12 +290,24 @@ def pawn_terms(board):
                         passers.append((sq, rel, side))
         mg += side_mg * side
         eg += side_eg * side
-    return mg, eg, passers, white, black
+    # Bonus for a rook of each side on each file, signed for white's point of view.
+    rook_files = []
+    for side, own, enemy in ((1, white, black), (-1, black, white)):
+        mg_bonus = [0] * 10
+        eg_bonus = [0] * 10
+        for f in range(1, 9):
+            if not own[f]:
+                bonus = ROOK_HALF_OPEN if enemy[f] else ROOK_OPEN
+                mg_bonus[f] = bonus[0] * side
+                eg_bonus[f] = bonus[1] * side
+        rook_files += [mg_bonus, eg_bonus]
+    return mg, eg, passers, white, black, rook_files
 
 
 def king_terms(entry, white_king, black_king):
-    """(mg, eg) from white's point of view for king shelter and king distance to passed pawns."""
-    mg, eg, passers, white, black = entry
+    """King shelter and king distance to passed pawns added to the pawn terms: (mg, eg) from
+    white's point of view, then the rook file bonuses (white mg, white eg, black mg, black eg)."""
+    mg, eg, passers, white, black, rook_files = entry
     for sq, rel, side in passers:
         stop = sq + 10 * side
         if side == 1:
@@ -319,7 +335,7 @@ def king_terms(entry, white_king, black_king):
                 if not enemy[f]:
                     shelter += SHIELD_OPEN
         mg += shelter * side
-    return mg, eg
+    return (mg, eg, *rook_files)
 
 
 def evaluate(position, pawn_cache=PAWN_CACHE, king_cache=KING_CACHE):
@@ -349,6 +365,24 @@ def evaluate(position, pawn_cache=PAWN_CACHE, king_cache=KING_CACHE):
     eg += terms[1]
 
     material = position.material
+    count = material >> W_ROOKS & 15
+    if count:
+        index = position.board.index  # finds the rooks in C, faster than scanning in Python
+        rook_mg, rook_eg = terms[2], terms[3]
+        sq = 20
+        for _ in range(count):
+            sq = index(4, sq + 1)
+            mg += rook_mg[sq % 10]
+            eg += rook_eg[sq % 10]
+    count = material >> B_ROOKS & 15
+    if count:
+        index = position.board.index
+        rook_mg, rook_eg = terms[4], terms[5]
+        sq = 20
+        for _ in range(count):
+            sq = index(-4, sq + 1)
+            mg += rook_mg[sq % 10]
+            eg += rook_eg[sq % 10]
     if material >> W_BISHOPS & 15 >= 2:
         mg += BISHOP_PAIR[0]
         eg += BISHOP_PAIR[1]
