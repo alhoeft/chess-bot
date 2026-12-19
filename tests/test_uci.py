@@ -43,6 +43,32 @@ class UCITest(unittest.TestCase):
         output = self.run_commands("position startpos moves f2f3 e7e5 g2g4 d8h4", "go")
         self.assertEqual(output[-1], "bestmove 0000")
 
+    def test_options(self):
+        output = self.run_commands("uci")
+        self.assertIn("option name OwnBook type check default true", output)
+        engine = UCIEngine(out=io.StringIO())
+        engine.handle("setoption name OwnBook value false")
+        engine.handle("setoption name Move Overhead value 120")
+        engine.handle("setoption name SyzygyPath value <empty>")
+        engine.handle("setoption name Hash value 64")  # unknown options are ignored
+        self.assertFalse(engine.own_book)
+        self.assertAlmostEqual(engine.move_overhead, 0.12)
+        self.assertIsNone(engine.knowledge.tablebase)
+
+    def test_own_book_false_skips_book(self):
+        class AlwaysBook:
+            def lookup(self, game, use_book=True):
+                return ((4, 1, 4, 3), None, "book") if use_book else None
+
+        out = io.StringIO()
+        engine = UCIEngine(out=out, knowledge=AlwaysBook())
+        engine.handle("position startpos")
+        engine.handle("go movetime 200")
+        self.assertIn("info string book move", out.getvalue())
+        engine.handle("setoption name OwnBook value false")
+        engine.handle("go depth 2")
+        self.assertNotIn("info string book move", out.getvalue().split("bestmove")[1])
+
     def test_runs_as_subprocess(self):
         result = subprocess.run(
             [sys.executable, "uci.py"],

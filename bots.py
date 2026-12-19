@@ -29,11 +29,13 @@ class SearchBot:
         self.last_score = 0
         self.last_depth = 0
 
-    def choose_move(self, game, time_limit=None, info=None):
+    def choose_move(self, game, time_limit=None, info=None, soft_limit=None):
+        """time_limit is the hard limit in seconds; soft_limit the usual time to spend
+        (default: half of time_limit, shortened or extended by search.time_scale())."""
         budget = min(time_limit if time_limit is not None else self.move_time, MAX_MOVE_TIME)
         # Search a copy so the caller's game can't change under the search (the GUI runs it in a thread).
         move, score, depth = self.searcher.search(
-            game.position.copy(), budget, self.max_depth, info)
+            game.position.copy(), budget, self.max_depth, info, soft_limit)
         if move is None:
             raise ValueError("Cannot choose a move: no legal moves")
         self.last_score, self.last_depth = score, depth

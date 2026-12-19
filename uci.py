@@ -17,7 +17,8 @@ ENGINE_NAME = "chess-bot"
 ENGINE_AUTHOR = "alhoeft"
 FILES = "abcdefgh"
 PROMOTION_LETTERS = {"q": Queen, "r": Rook, "b": Bishop, "n": Knight}
-MOVE_OVERHEAD = 0.05  # seconds kept back per move for process and GUI lag
+MOVE_OVERHEAD = 0.05  # seconds kept back per move for process and GUI lag (UCI option "Move Overhead")
+DEFAULT_MOVES_TO_GO = 30  # moves left to plan for when the GUI doesn't say ('movestogo')
 
 
 def square_name(x, y):
@@ -57,29 +58,52 @@ def parse_position(tokens):
     return game
 
 
-def time_budget(go_args, white_to_move):
-    """Seconds to think, from the 'go' arguments. Always under MAX_MOVE_TIME (the 60 s goal)."""
+def time_budget(go_args, white_to_move, overhead=MOVE_OVERHEAD):
+    """(soft, hard) seconds to think, from the 'go' arguments.
+
+    hard is never exceeded (the search aborts at it) and is always at most MAX_MOVE_TIME,
+    under the 60 s goal. soft is the usual time to spend: the search starts no new iteration
+    after it, scaled by how stable the best move is (search.time_scale()).
+
+    With a clock, a move gets about remaining / movestogo (30 when not given) plus 3/4 of the
+    increment as its soft limit, and up to 4 times that as its hard limit, but never more than
+    a third of the clock (or 3/4 of it on the last move before the next time control).
+    """
     values = {}
     tokens = list(go_args)
     for name, value in zip(tokens, tokens[1:]):
         if value.lstrip("-").isdigit():
             values[name] = int(value)
+    clock = "wtime" if white_to_move else "btime"
     if "movetime" in values:
-        budget = values["movetime"] / 1000 - MOVE_OVERHEAD
-    elif "infinite" in tokens:
-        budget = MAX_MOVE_TIME
-    elif ("wtime" if white_to_move else "btime") in values:
-        remaining = values["wtime" if white_to_move else "btime"] / 1000
+        hard = values["movetime"] / 1000 - overhead
+        soft = hard * 0.5
+    elif "infinite" in tokens or (clock not in values and ("depth" in values or "nodes" in values)):
+        soft = hard = MAX_MOVE_TIME
+    elif clock in values:
+        remaining = max(values[clock] / 1000 - overhead, 0)
         increment = values.get("winc" if white_to_move else "binc", 0) / 1000
-        moves_to_go = values.get("movestogo", 30)
-        budget = remaining / max(moves_to_go, 1) + increment * 0.75
-        # Never spend more than a third of the clock on one move, and keep the overhead back.
-        budget = min(budget, remaining / 3) - MOVE_OVERHEAD
-    elif "depth" in values or "nodes" in values:
-        budget = MAX_MOVE_TIME
+        moves_to_go = max(values.get("movestogo", DEFAULT_MOVES_TO_GO), 1)
+        base = remaining / moves_to_go + increment * 0.75
+        cap = remaining * (0.75 if moves_to_go == 1 else 1 / 3)
+        hard = min(base * 4, cap)
+        soft = min(base, hard)
     else:
-        budget = DEFAULT_MOVE_TIME
-    return max(0.01, min(budget, MAX_MOVE_TIME))
+        hard = DEFAULT_MOVE_TIME
+        soft = hard * 0.5
+    hard = max(0.01, min(hard, MAX_MOVE_TIME))
+    soft = max(0.005, min(soft, hard))
+    return soft, hard
+
+
+def parse_setoption(args):
+    """'setoption name Move Overhead value 100' args -> ('move overhead', '100')."""
+    text = " ".join(args)
+    if not text.startswith("name "):
+        return None, None
+    text = text[len("name "):]
+    name, _, value = text.partition(" value ")
+    return name.strip().lower(), value.strip()
 
 
 class UCIEngine:
@@ -94,6 +118,8 @@ class UCIEngine:
         self.threaded = threaded
         self.search_thread = None
         self.output_lock = threading.Lock()
+        self.own_book = True
+        self.move_overhead = MOVE_OVERHEAD
 
     def send(self, line):
         with self.output_lock:
@@ -109,6 +135,11 @@ class UCIEngine:
         if command == "uci":
             self.send(f"id name {ENGINE_NAME}")
             self.send(f"id author {ENGINE_AUTHOR}")
+            # OwnBook=false and an empty SyzygyPath make the engine search every move, which
+            # test matches with an opening suite want (scripts/README.md).
+            self.send("option name OwnBook type check default true")
+            self.send("option name SyzygyPath type string default <default>")
+            self.send(f"option name Move Overhead type spin default {int(MOVE_OVERHEAD * 1000)} min 0 max 5000")
             self.send("uciok")
         elif command == "isready":
             self.send("readyok")
@@ -127,13 +158,27 @@ class UCIEngine:
                 self.search_thread.start()
             else:
                 self.go(args)
+        elif command == "setoption":
+            self.wait_for_search()
+            self.set_option(*parse_setoption(args))
         elif command == "stop":
             self.stop_search()
         elif command == "quit":
             self.stop_search()
             return False
-        # 'setoption', 'debug', 'ponderhit' etc. are accepted and ignored.
+        # 'debug', 'ponderhit' etc. are accepted and ignored.
         return True
+
+    def set_option(self, name, value):
+        if name == "ownbook":
+            self.own_book = value.lower() != "false"
+        elif name == "syzygypath":
+            if value == "<default>":
+                return
+            self.knowledge.open_tablebase("" if value in ("", "<empty>") else value)
+        elif name == "move overhead" and value.isdigit():
+            self.move_overhead = int(value) / 1000
+        # Unknown options (e.g. Hash, Threads from a GUI) are ignored.
 
     def go(self, go_args):
         self.send(f"bestmove {self.choose_move(go_args)}")
@@ -152,13 +197,13 @@ class UCIEngine:
         legal_moves = self.game.all_legal_moves()
         if not legal_moves:
             return "0000"
-        known = self.knowledge.lookup(self.game)
+        known = self.knowledge.lookup(self.game, use_book=self.own_book)
         if known is not None:
             move, promote_to, source = known
             self.send(f"info string {source} move")
             letter = {Queen: "q", Rook: "r", Bishop: "b", Knight: "n"}.get(promote_to, "q")
             return move_to_uci(self.game, move, letter)
-        budget = time_budget(go_args, self.game.turn == "white")
+        soft, hard = time_budget(go_args, self.game.turn == "white", self.move_overhead)
         if isinstance(self.bot, SearchBot):
             depth = None
             if "depth" in go_args:
@@ -169,12 +214,12 @@ class UCIEngine:
             if depth:
                 self.bot.max_depth = depth
             try:
-                move = self.bot.choose_move(self.game, budget,
+                move = self.bot.choose_move(self.game, hard, soft_limit=soft,
                                             info=lambda data: self.send(format_info(data)))
             finally:
                 self.bot.max_depth = saved_depth
         else:
-            move = self.bot.choose_move(self.game, budget)
+            move = self.bot.choose_move(self.game, hard)
         return position_move_to_uci(move)
 
 

@@ -9,7 +9,7 @@ from evaluation import evaluate, full_scores
 from game import Chess
 from knowledge import Knowledge
 from position import START_FEN, Position, move_to_uci
-from search import MATE_BOUND, Searcher, format_score
+from search import MATE_BOUND, Searcher, format_score, time_scale
 from uci import UCIEngine, time_budget
 
 
@@ -111,11 +111,42 @@ class BotAndUCITest(unittest.TestCase):
         self.assertEqual(game.position.history, [])
 
     def test_time_budget(self):
-        self.assertAlmostEqual(time_budget(["movetime", "1000"], True), 0.95)
-        self.assertAlmostEqual(time_budget(["wtime", "60000", "btime", "1000"], True), 60 / 30 - 0.05)
-        self.assertLess(time_budget(["wtime", "60000", "btime", "1000"], False), 0.4)
-        self.assertLessEqual(time_budget(["wtime", "36000000", "btime", "36000000"], True), 50)
-        self.assertLessEqual(time_budget(["infinite"], True), 50)
+        soft, hard = time_budget(["movetime", "1000"], True)
+        self.assertAlmostEqual(hard, 0.95)
+        self.assertLess(soft, hard)
+        # Sudden death 60 s: about 1/30 of the clock usually, up to 4x that when unclear.
+        soft, hard = time_budget(["wtime", "60000", "btime", "1000"], True)
+        self.assertAlmostEqual(soft, (60 - 0.05) / 30)
+        self.assertAlmostEqual(hard, 4 * (60 - 0.05) / 30)
+        soft, hard = time_budget(["wtime", "60000", "btime", "1000"], False)
+        self.assertLess(hard, 0.4)  # never more than a third of a short clock
+        # The increment is mostly spent; movestogo is respected.
+        soft, _ = time_budget(["wtime", "10000", "btime", "10000", "winc", "1000"], True)
+        self.assertGreater(soft, 1.0)
+        soft, hard = time_budget(["wtime", "40000", "btime", "40000", "movestogo", "1"], True)
+        self.assertGreater(hard, 25)
+        self.assertLess(hard, 40)
+        # Never more than MAX_MOVE_TIME (under the 60 s goal), and soft <= hard always.
+        for args in (["wtime", "36000000", "btime", "36000000"], ["infinite"], ["depth", "5"],
+                     ["wtime", "36000000", "btime", "0", "movestogo", "1"], ["wtime", "0", "btime", "0"]):
+            soft, hard = time_budget(args, True)
+            self.assertLessEqual(hard, 50)
+            self.assertLessEqual(soft, hard)
+            self.assertGreater(soft, 0)
+
+    def test_time_scale(self):
+        self.assertEqual(time_scale(3, 0, 0, 0), 1.0)  # too shallow to judge
+        self.assertLess(time_scale(10, 6, 30, 30), 1.0)  # best move stable for 6 iterations
+        self.assertGreater(time_scale(10, 0, 30, 30), 1.0)  # best move just changed
+        self.assertGreater(time_scale(10, 3, 30, -50), time_scale(10, 3, 30, 30))  # score fell
+
+    def test_stable_position_stops_early(self):
+        # One obvious move (win the queen) stays best at every depth, so the search should
+        # stop before the soft limit instead of using all of it.
+        position = Position("4k3/8/8/3q4/8/8/3R4/4K3 w - - 0 1")
+        start = time.perf_counter()
+        Searcher().search(position, 4.0, soft_limit=2.0)
+        self.assertLess(time.perf_counter() - start, 2.0)
 
     def test_info_lines_and_depth_limit(self):
         out = io.StringIO()
