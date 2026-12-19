@@ -166,7 +166,131 @@ PHASE = [0] * 13
 for _kind in range(6):
     PHASE[_kind + 1] = PHASE[-(_kind + 1)] = PHASE_WEIGHT[_kind]
 
+# Material signature: Position.material is the sum of MATERIAL[piece] over the board, so it
+# holds a 4-bit count for each piece code (white pawn .. black king). Captures and promotions
+# update it in make/unmake, which makes "how many bishops does white have?" a shift and a mask.
+MATERIAL = [0] * 13
+for _piece in range(-6, 7):
+    if _piece:
+        MATERIAL[_piece] = 1 << (4 * (_piece % 13))
+
+
+def count_shift(piece):
+    """Bit offset of piece's count in Position.material."""
+    return 4 * (piece % 13)
+
+
+W_BISHOPS, B_BISHOPS = count_shift(3), count_shift(-3)
+# White knights, bishops, rooks, queens are fields 2..5 (bits 8..23); black's are fields 8..11
+# (bits 32..47), because -5 % 13 = 8 and -2 % 13 = 11.
+W_PIECES_MASK = 0xFFFF00
+B_PIECES_MASK = 0xFFFF << 32
+
 TEMPO = 10  # small bonus for the side to move
+
+# ---- Pawn structure and king terms ------------------------------------------------------
+# These depend only on where the pawns and kings stand, so they are cached by
+# Position.pawn_hash (pawns and kings only); most positions in a search hit the cache.
+# Values are (middlegame, endgame) centipawns, added on top of the PeSTO tables.
+
+BISHOP_PAIR = (30, 50)
+DOUBLED = (-10, -20)  # per extra pawn on a file
+ISOLATED = (-10, -15)
+# Passed pawn bonus by relative rank (0 = own back rank, 7 = promotion rank).
+PASSED_MG = (0, 0, 5, 10, 20, 35, 55, 0)
+PASSED_EG = (0, 10, 15, 25, 45, 75, 120, 0)
+# Endgame: enemy king far from the passer's stop square is good, own king far is bad.
+PASSED_KING_ENEMY = 5
+PASSED_KING_OWN = 2
+PASSED_KING_WEIGHT = (0, 0, 0, 1, 2, 3, 4, 0)
+# Pawn defended by another pawn or standing next to one, by relative rank.
+CONNECTED = (0, 3, 4, 6, 10, 18, 30, 0)
+# Middlegame king shelter: own pawns on the king's file and the files next to it.
+SHIELD_BY_DISTANCE = (0, 0, -8, -18)  # nearest own pawn 1, 2, 3 ranks ahead of the king
+SHIELD_MISSING = -28  # no own pawn ahead on that file (or 4+ ranks away)
+SHIELD_OPEN = -12  # extra when the file has no pawns at all
+
+PAWN_CACHE = {}
+PAWN_CACHE_MAX = 1 << 18
+
+
+def _distance(a, b):
+    return max(abs(a % 10 - b % 10), abs(a // 10 - b // 10))
+
+
+def pawn_king_terms(board, white_king, black_king):
+    """(mg, eg) from white's point of view for pawn structure, passed pawns and king shelter."""
+    # Ranks (0..7) of each side's pawns, per file; file index = sq % 10 (1..8), 0 and 9 stay empty.
+    white = [[] for _ in range(10)]
+    black = [[] for _ in range(10)]
+    for sq in range(21, 99):
+        piece = board[sq]
+        if piece == 1:
+            white[sq % 10].append(sq // 10 - 2)
+        elif piece == -1:
+            black[sq % 10].append(sq // 10 - 2)
+
+    mg = eg = 0
+    for side, own, enemy, own_king, enemy_king in (
+            (1, white, black, white_king, black_king),
+            (-1, black, white, black_king, white_king)):
+        side_mg = side_eg = 0
+        for f in range(1, 9):
+            ranks = own[f]
+            if not ranks:
+                continue
+            if len(ranks) > 1:
+                side_mg += DOUBLED[0] * (len(ranks) - 1)
+                side_eg += DOUBLED[1] * (len(ranks) - 1)
+            isolated = not own[f - 1] and not own[f + 1]
+            for y in ranks:
+                rel = y if side == 1 else 7 - y
+                sq = 21 + (f - 1) + 10 * y
+                if isolated:
+                    side_mg += ISOLATED[0]
+                    side_eg += ISOLATED[1]
+                pawn = side
+                if (board[sq - 10 * side - 1] == pawn or board[sq - 10 * side + 1] == pawn
+                        or board[sq - 1] == pawn or board[sq + 1] == pawn):
+                    side_mg += CONNECTED[rel]
+                    side_eg += CONNECTED[rel]
+                # Passed: no enemy pawn ahead on this file or the files next to it.
+                passed = True
+                for ef in (f - 1, f, f + 1):
+                    for ey in enemy[ef]:
+                        if (ey > y) if side == 1 else (ey < y):
+                            passed = False
+                            break
+                    if not passed:
+                        break
+                if passed:
+                    side_mg += PASSED_MG[rel]
+                    side_eg += PASSED_EG[rel]
+                    weight = PASSED_KING_WEIGHT[rel]
+                    if weight:
+                        stop = sq + 10 * side
+                        side_eg += weight * (PASSED_KING_ENEMY * _distance(enemy_king, stop)
+                                             - PASSED_KING_OWN * _distance(own_king, stop))
+        # King shelter (middlegame only).
+        king_file = own_king % 10
+        king_rank = own_king // 10 - 2
+        for f in (king_file - 1, king_file, king_file + 1):
+            if f < 1 or f > 8:
+                continue
+            nearest = 9
+            for y in own[f]:
+                ahead = (y - king_rank) * side
+                if 0 < ahead < nearest:
+                    nearest = ahead
+            if nearest <= 3:
+                side_mg += SHIELD_BY_DISTANCE[nearest]
+            else:
+                side_mg += SHIELD_MISSING
+                if not enemy[f]:
+                    side_mg += SHIELD_OPEN
+        mg += side_mg * side
+        eg += side_eg * side
+    return mg, eg
 
 
 def evaluate(position):
@@ -174,8 +298,29 @@ def evaluate(position):
     phase = position.phase
     if phase > MAX_PHASE:
         phase = MAX_PHASE
-    score = (position.mg * phase + position.eg * (MAX_PHASE - phase)) // MAX_PHASE
-    return score * position.side + TEMPO
+    mg = position.mg
+    eg = position.eg
+
+    key = position.pawn_hash
+    terms = PAWN_CACHE.get(key)
+    if terms is None:
+        if len(PAWN_CACHE) >= PAWN_CACHE_MAX:
+            PAWN_CACHE.clear()
+        kings = position.kings
+        terms = PAWN_CACHE[key] = pawn_king_terms(position.board, kings[1], kings[-1])
+    mg += terms[0]
+    eg += terms[1]
+
+    material = position.material
+    if material >> W_BISHOPS & 15 >= 2:
+        mg += BISHOP_PAIR[0]
+        eg += BISHOP_PAIR[1]
+    if material >> B_BISHOPS & 15 >= 2:
+        mg -= BISHOP_PAIR[0]
+        eg -= BISHOP_PAIR[1]
+
+    # Divide after applying the side so mirrored positions round the same way.
+    return (mg * phase + eg * (MAX_PHASE - phase)) * position.side // MAX_PHASE + TEMPO
 
 
 def full_scores(board):

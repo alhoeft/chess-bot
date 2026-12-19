@@ -10,11 +10,13 @@ Sides are WHITE = 1 and BLACK = -1, so `piece * side > 0` means "my piece".
 A move is an int: from | to << 7 | promotion piece type << 14 | flag << 17.
 
 make/unmake also keep a Zobrist hash (`hash`, for the transposition table and repetition checks)
-and the evaluation sums (`mg`, `eg`, `phase`, see evaluation.py) up to date.
+and the evaluation sums (`mg`, `eg`, `phase`, see evaluation.py) up to date, plus a pawn-and-king
+hash (`pawn_hash`, key of evaluation.py's pawn cache) and a material signature (`material`, piece
+counts in 4-bit fields, see evaluation.MATERIAL).
 """
 import random
 
-from evaluation import EG, MG, PHASE, full_scores
+from evaluation import B_PIECES_MASK, EG, MATERIAL, MG, PHASE, W_PIECES_MASK, full_scores
 
 EMPTY, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5, 6
 OFF = 7
@@ -121,6 +123,8 @@ class Position:
         self.history = []
         self.hash = 0
         self.mg = self.eg = self.phase = 0
+        self.pawn_hash = 0
+        self.material = 0
         self.set_fen(fen)
 
     # ---- FEN -------------------------------------------------------------
@@ -178,6 +182,8 @@ class Position:
         self.history = []
         self.hash = self.compute_hash()
         self.mg, self.eg, self.phase = full_scores(board)
+        self.pawn_hash = self.compute_pawn_hash()
+        self.material = self.compute_material()
 
     def compute_hash(self):
         """Zobrist hash from scratch (make/unmake update it incrementally)."""
@@ -187,6 +193,24 @@ class Position:
         if self.side == BLACK:
             key ^= ZOBRIST_SIDE
         return key ^ ZOBRIST_CASTLING[self.castling] ^ ZOBRIST_EP[self.ep]
+
+    def compute_pawn_hash(self):
+        """Zobrist hash of the pawns and kings only (make/unmake update it incrementally)."""
+        key = 0
+        for sq in SQUARES:
+            piece = self.board[sq]
+            if piece == PAWN or piece == -PAWN or piece == KING or piece == -KING:
+                key ^= ZOBRIST[piece][sq]
+        return key
+
+    def compute_material(self):
+        """Material signature from scratch (make/unmake update it incrementally)."""
+        total = 0
+        for sq in SQUARES:
+            piece = self.board[sq]
+            if piece:
+                total += MATERIAL[piece]
+        return total
 
     def fen(self):
         ranks = []
@@ -399,8 +423,10 @@ class Position:
         key = self.hash
         mg = self.mg
         eg = self.eg
+        pawn_key = self.pawn_hash
+        material = self.material
         self.history.append((move, captured, castling, self.ep, self.halfmove,
-                             key, mg, eg, self.phase))
+                             key, mg, eg, self.phase, pawn_key, material))
 
         board[to_sq] = piece
         board[from_sq] = EMPTY
@@ -408,17 +434,25 @@ class Position:
         key ^= zp[from_sq] ^ zp[to_sq] ^ ZOBRIST_SIDE ^ ZOBRIST_EP[self.ep]
         mg += MG[piece][to_sq] - MG[piece][from_sq]
         eg += EG[piece][to_sq] - EG[piece][from_sq]
+        kind = piece * side
+        if kind == PAWN or kind == KING:
+            pawn_key ^= zp[from_sq] ^ zp[to_sq]
         if captured:
             key ^= ZOBRIST[captured][to_sq]
             mg -= MG[captured][to_sq]
             eg -= EG[captured][to_sq]
             self.phase -= PHASE[captured]
+            material -= MATERIAL[captured]
+            if captured == -PAWN * side:
+                pawn_key ^= ZOBRIST[captured][to_sq]
         if flag:
             if flag == EN_PASSANT:
                 ep_sq = to_sq - 10 * side
                 pawn = board[ep_sq]
                 board[ep_sq] = EMPTY
                 key ^= ZOBRIST[pawn][ep_sq]
+                pawn_key ^= ZOBRIST[pawn][ep_sq]
+                material -= MATERIAL[pawn]
                 mg -= MG[pawn][ep_sq]
                 eg -= EG[pawn][ep_sq]
             elif flag == CASTLE:
@@ -440,7 +474,9 @@ class Position:
             mg += MG[promoted][to_sq] - MG[piece][to_sq]
             eg += EG[promoted][to_sq] - EG[piece][to_sq]
             self.phase += PHASE[promoted]
-        if piece == KING * side:
+            pawn_key ^= zp[to_sq]
+            material += MATERIAL[promoted] - MATERIAL[piece]
+        if kind == KING:
             self.kings[side] = to_sq
 
         castling &= CASTLING_MASK[from_sq] & CASTLING_MASK[to_sq]
@@ -462,10 +498,12 @@ class Position:
         self.hash = key
         self.mg = mg
         self.eg = eg
+        self.pawn_hash = pawn_key
+        self.material = material
 
     def unmake(self):
         (move, captured, self.castling, self.ep, self.halfmove,
-         self.hash, self.mg, self.eg, self.phase) = self.history.pop()
+         self.hash, self.mg, self.eg, self.phase, self.pawn_hash, self.material) = self.history.pop()
         board = self.board
         side = -self.side
         self.side = side
@@ -494,7 +532,7 @@ class Position:
     def make_null(self):
         """Pass the turn (for null-move pruning in search). Undo with unmake_null()."""
         self.history.append((0, EMPTY, self.castling, self.ep, self.halfmove,
-                             self.hash, self.mg, self.eg, self.phase))
+                             self.hash, self.mg, self.eg, self.phase, self.pawn_hash, self.material))
         self.hash ^= ZOBRIST_SIDE ^ ZOBRIST_EP[self.ep]
         self.ep = 0
         self.halfmove = 0  # repetition checks must not look back across a null move
@@ -502,7 +540,7 @@ class Position:
 
     def unmake_null(self):
         (_, _, self.castling, self.ep, self.halfmove,
-         self.hash, self.mg, self.eg, self.phase) = self.history.pop()
+         self.hash, self.mg, self.eg, self.phase, self.pawn_hash, self.material) = self.history.pop()
         self.side = -self.side
 
     # ---- Captures and draws (for search) -------------------------------------
@@ -572,12 +610,8 @@ class Position:
         return False
 
     def has_non_pawn_material(self, side):
-        board = self.board
-        for sq in SQUARES:
-            piece = board[sq] * side
-            if 1 < piece < 6:
-                return True
-        return False
+        """True if side has a knight, bishop, rook or queen (read from the material signature)."""
+        return bool(self.material & (W_PIECES_MASK if side == WHITE else B_PIECES_MASK))
 
     # ---- Helpers -------------------------------------------------------------
 
@@ -602,6 +636,7 @@ class Position:
         clone.history = self.history[:]
         clone.hash = self.hash
         clone.mg, clone.eg, clone.phase = self.mg, self.eg, self.phase
+        clone.pawn_hash, clone.material = self.pawn_hash, self.material
         return clone
 
 

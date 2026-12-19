@@ -25,6 +25,16 @@ def best_move(fen, seconds=1.0):
     return move_to_uci(move), score
 
 
+def mirror_fen(fen):
+    """The same position with the board flipped and colors swapped."""
+    placement, turn, castling, ep, *rest = fen.split()
+    placement = "/".join(reversed(placement.split("/"))).swapcase()
+    turn = "b" if turn == "w" else "w"
+    castling = "".join(sorted(castling.swapcase(), key="KQkq".index)) if castling != "-" else "-"
+    ep = ep[0] + str(9 - int(ep[1])) if ep != "-" else "-"
+    return " ".join([placement, turn, castling, ep, *rest])
+
+
 class IncrementalStateTest(unittest.TestCase):
     def test_hash_and_eval_match_full_recompute_over_random_games(self):
         rng = random.Random(7)
@@ -37,6 +47,8 @@ class IncrementalStateTest(unittest.TestCase):
                 position.make(rng.choice(moves))
                 self.assertEqual(position.hash, position.compute_hash())
                 self.assertEqual((position.mg, position.eg, position.phase), full_scores(position.board))
+                self.assertEqual(position.pawn_hash, position.compute_pawn_hash())
+                self.assertEqual(position.material, position.compute_material())
             while position.history:
                 position.unmake()
             self.assertEqual(position.fen(), START_FEN)
@@ -50,6 +62,31 @@ class IncrementalStateTest(unittest.TestCase):
         self.assertEqual(position.hash, position.compute_hash())
         position.unmake_null()
         self.assertEqual((position.fen(), position.hash), before)
+
+    def test_eval_is_color_symmetric_over_random_games(self):
+        # Mirroring the board and swapping colors must give the same score for the side to move.
+        rng = random.Random(11)
+        for _ in range(20):
+            position = Position()
+            for _ in range(rng.randrange(10, 80)):
+                moves = position.legal_moves()
+                if not moves:
+                    break
+                position.make(rng.choice(moves))
+            self.assertEqual(evaluate(position), evaluate(Position(mirror_fen(position.fen()))))
+
+    def test_eval_terms(self):
+        # Doubled, isolated pawns cost; a far-advanced passed pawn is worth a lot in the endgame.
+        healthy = evaluate(Position("4k3/pppp4/8/8/8/8/PPPP4/4K3 w - - 0 1"))
+        doubled = evaluate(Position("4k3/pppp4/8/8/8/2P5/P1PP4/4K3 w - - 0 1"))
+        self.assertLess(doubled, healthy)
+        passer = evaluate(Position("4k3/8/8/8/P7/8/8/4K3 w - - 0 1"))
+        far = evaluate(Position("4k3/P7/8/8/8/8/8/4K3 w - - 0 1"))
+        self.assertGreater(far - passer, 150)
+        # Bishop pair beats bishop and knight.
+        pair = evaluate(Position("4k3/8/8/8/8/8/8/2B1KB2 w - - 0 1"))
+        mixed = evaluate(Position("4k3/8/8/8/8/8/8/2B1KN2 w - - 0 1"))
+        self.assertGreater(pair - mixed, 20)
 
     def test_start_position_is_balanced(self):
         self.assertEqual(Position().mg, 0)
