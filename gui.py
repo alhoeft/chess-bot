@@ -1,8 +1,9 @@
+import threading
 import tkinter as tk
 from pathlib import Path
 from tkinter import simpledialog
 
-from bots import RandomBot
+from bots import SearchBot
 from game import Chess
 from knowledge import Knowledge
 from pieces import Bishop, King, Knight, Pawn, Queen, Rook
@@ -18,6 +19,7 @@ class ChessGUI:
     # add a folder with the same file names and set PIECE_SET to its name.
     PIECE_SET = "mpchess"
     PIECE_DIR = Path(__file__).resolve().parent / "assets" / "pieces"
+    BOT_MOVE_TIME = 5.0  # seconds the bot thinks per move (the project goal is under 60)
     PIECE_LETTERS = {
         Pawn: "P",
         Knight: "N",
@@ -42,6 +44,7 @@ class ChessGUI:
         self.bot_color = None
         self.bot = None
         self.knowledge = Knowledge()
+        self.game_id = 0  # bumped on every new game so a late bot answer for an old game is ignored
         self.selected_square = None
         self.legal_destinations = []
         self.game_over = False
@@ -106,7 +109,10 @@ class ChessGUI:
     def start_game(self, color):
         self.player_color = color
         self.bot_color = "black" if color == "white" else "white"
-        self.bot = RandomBot()
+        if self.bot is not None:
+            self.bot.stop()
+        self.bot = SearchBot(move_time=self.BOT_MOVE_TIME)
+        self.game_id += 1
         self.game = Chess()
         self.selected_square = None
         self.legal_destinations = []
@@ -237,7 +243,9 @@ class ChessGUI:
         self.game.push(old_x, old_y, new_x, new_y, promote_to)
         self.selected_square = None
         self.legal_destinations = []
+        self.after_move()
 
+    def after_move(self):
         result = self.game.winning_eval()
         if result is not None:
             self.game_over = True
@@ -269,10 +277,33 @@ class ChessGUI:
 
         if self.bot is None:
             raise RuntimeError("The bot has not been initialized")
-        old_x, old_y, new_x, new_y = self.bot.choose_move(legal_moves)
-        self.finish_move(old_x, old_y, new_x, new_y)
+        # Search in a background thread so the window stays responsive, and poll for the answer
+        # (Tkinter may only be touched from the main thread).
+        self.update_status("Bot is thinking...")
+        result = {}
+        game_id, bot, game = self.game_id, self.bot, self.game
+        thread = threading.Thread(
+            target=lambda: result.setdefault("move", bot.choose_move(game)),
+            daemon=True,
+        )
+        thread.start()
+        self.root.after(50, self.wait_for_bot, thread, result, game_id)
+
+    def wait_for_bot(self, thread, result, game_id):
+        if game_id != self.game_id:
+            return  # a new game was started while the bot was thinking
+        if thread.is_alive():
+            self.root.after(50, self.wait_for_bot, thread, result, game_id)
+            return
+        self.game.push_move(result["move"])
+        self.selected_square = None
+        self.legal_destinations = []
+        self.after_move()
 
     def new_game(self):
+        self.game_id += 1
+        if self.bot is not None:
+            self.bot.stop()
         self.show_start_screen()
 
 

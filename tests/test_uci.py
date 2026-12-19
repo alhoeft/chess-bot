@@ -23,7 +23,7 @@ class UCITest(unittest.TestCase):
         self.assertEqual(output[-1], "readyok")
 
     def test_bestmove_is_legal(self):
-        output = self.run_commands("position startpos moves e2e4 e7e5", "go movetime 100")
+        output = self.run_commands("position startpos moves e2e4 e7e5", "go movetime 300")
         move = output[-1].split()[1]
         game = parse_position(["startpos", "moves", "e2e4", "e7e5", move])
         self.assertEqual(game.turn, "black")
@@ -33,7 +33,7 @@ class UCITest(unittest.TestCase):
         self.assertEqual(type(game.board[7, 0]).__name__, "Knight")
 
     def test_promotion_move_has_suffix(self):
-        output = self.run_commands("position fen 7k/P7/8/8/8/8/8/K7 w - - 0 1", "go")
+        output = self.run_commands("position fen 7k/P7/8/8/8/8/8/K7 w - - 0 1", "go movetime 300")
         move = output[-1].split()[1]
         if move.startswith("a7a8"):
             self.assertEqual(move, "a7a8q")

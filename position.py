@@ -8,7 +8,13 @@ Pieces are ints: PAWN..KING for white, the negatives for black, EMPTY for an emp
 Sides are WHITE = 1 and BLACK = -1, so `piece * side > 0` means "my piece".
 
 A move is an int: from | to << 7 | promotion piece type << 14 | flag << 17.
+
+make/unmake also keep a Zobrist hash (`hash`, for the transposition table and repetition checks)
+and the evaluation sums (`mg`, `eg`, `phase`, see evaluation.py) up to date.
 """
+import random
+
+from evaluation import EG, MG, PHASE, full_scores
 
 EMPTY, PAWN, KNIGHT, BISHOP, ROOK, QUEEN, KING = 0, 1, 2, 3, 4, 5, 6
 OFF = 7
@@ -48,6 +54,17 @@ PIECES_OF = {
 }
 
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+# Zobrist keys: ZOBRIST[piece][square] (negative pieces wrap to the end of the list),
+# plus keys for the side to move, castling rights and the en passant square.
+_rng = random.Random(20261218)
+ZOBRIST = [[_rng.getrandbits(64) for _ in range(120)] for _ in range(13)]
+ZOBRIST[EMPTY] = [0] * 120
+ZOBRIST_SIDE = _rng.getrandbits(64)
+ZOBRIST_CASTLING = [_rng.getrandbits(64) for _ in range(16)]
+ZOBRIST_EP = [_rng.getrandbits(64) for _ in range(120)]
+ZOBRIST_EP[0] = 0
+del _rng
 
 
 def square(x, y):
@@ -102,6 +119,8 @@ class Position:
         self.fullmove = 1
         self.kings = [0, 0, 0]  # kings[WHITE] and kings[BLACK] (index -1)
         self.history = []
+        self.hash = 0
+        self.mg = self.eg = self.phase = 0
         self.set_fen(fen)
 
     # ---- FEN -------------------------------------------------------------
@@ -157,6 +176,17 @@ class Position:
         self.halfmove = int(halfmove) if halfmove.isdigit() else 0
         self.fullmove = int(fullmove) if fullmove.isdigit() else 1
         self.history = []
+        self.hash = self.compute_hash()
+        self.mg, self.eg, self.phase = full_scores(board)
+
+    def compute_hash(self):
+        """Zobrist hash from scratch (make/unmake update it incrementally)."""
+        key = 0
+        for sq in SQUARES:
+            key ^= ZOBRIST[self.board[sq]][sq]
+        if self.side == BLACK:
+            key ^= ZOBRIST_SIDE
+        return key ^ ZOBRIST_CASTLING[self.castling] ^ ZOBRIST_EP[self.ep]
 
     def fen(self):
         ranks = []
@@ -365,27 +395,63 @@ class Position:
         flag = move >> 17
         piece = board[from_sq]
         captured = board[to_sq]
-        self.history.append((move, captured, self.castling, self.ep, self.halfmove))
+        castling = self.castling
+        key = self.hash
+        mg = self.mg
+        eg = self.eg
+        self.history.append((move, captured, castling, self.ep, self.halfmove,
+                             key, mg, eg, self.phase))
 
         board[to_sq] = piece
         board[from_sq] = EMPTY
-        if flag == EN_PASSANT:
-            board[to_sq - 10 * side] = EMPTY
-        elif flag == CASTLE:
-            if to_sq > from_sq:
-                board[from_sq + 1] = board[from_sq + 3]
-                board[from_sq + 3] = EMPTY
-            else:
-                board[from_sq - 1] = board[from_sq - 4]
-                board[from_sq - 4] = EMPTY
+        zp = ZOBRIST[piece]
+        key ^= zp[from_sq] ^ zp[to_sq] ^ ZOBRIST_SIDE ^ ZOBRIST_EP[self.ep]
+        mg += MG[piece][to_sq] - MG[piece][from_sq]
+        eg += EG[piece][to_sq] - EG[piece][from_sq]
+        if captured:
+            key ^= ZOBRIST[captured][to_sq]
+            mg -= MG[captured][to_sq]
+            eg -= EG[captured][to_sq]
+            self.phase -= PHASE[captured]
+        if flag:
+            if flag == EN_PASSANT:
+                ep_sq = to_sq - 10 * side
+                pawn = board[ep_sq]
+                board[ep_sq] = EMPTY
+                key ^= ZOBRIST[pawn][ep_sq]
+                mg -= MG[pawn][ep_sq]
+                eg -= EG[pawn][ep_sq]
+            elif flag == CASTLE:
+                if to_sq > from_sq:
+                    rook_from, rook_to = from_sq + 3, from_sq + 1
+                else:
+                    rook_from, rook_to = from_sq - 4, from_sq - 1
+                rook = board[rook_from]
+                board[rook_to] = rook
+                board[rook_from] = EMPTY
+                key ^= ZOBRIST[rook][rook_from] ^ ZOBRIST[rook][rook_to]
+                mg += MG[rook][rook_to] - MG[rook][rook_from]
+                eg += EG[rook][rook_to] - EG[rook][rook_from]
         promotion = move >> 14 & 7
         if promotion:
-            board[to_sq] = promotion * side
+            promoted = promotion * side
+            board[to_sq] = promoted
+            key ^= zp[to_sq] ^ ZOBRIST[promoted][to_sq]
+            mg += MG[promoted][to_sq] - MG[piece][to_sq]
+            eg += EG[promoted][to_sq] - EG[piece][to_sq]
+            self.phase += PHASE[promoted]
         if piece == KING * side:
             self.kings[side] = to_sq
 
-        self.castling &= CASTLING_MASK[from_sq] & CASTLING_MASK[to_sq]
-        self.ep = from_sq + 10 * side if flag == DOUBLE_PUSH else 0
+        castling &= CASTLING_MASK[from_sq] & CASTLING_MASK[to_sq]
+        if castling != self.castling:
+            key ^= ZOBRIST_CASTLING[self.castling] ^ ZOBRIST_CASTLING[castling]
+            self.castling = castling
+        if flag == DOUBLE_PUSH:
+            self.ep = from_sq + 10 * side
+            key ^= ZOBRIST_EP[self.ep]
+        else:
+            self.ep = 0
         if captured or piece == PAWN * side:
             self.halfmove = 0
         else:
@@ -393,9 +459,13 @@ class Position:
         if side == BLACK:
             self.fullmove += 1
         self.side = -side
+        self.hash = key
+        self.mg = mg
+        self.eg = eg
 
     def unmake(self):
-        move, captured, self.castling, self.ep, self.halfmove = self.history.pop()
+        (move, captured, self.castling, self.ep, self.halfmove,
+         self.hash, self.mg, self.eg, self.phase) = self.history.pop()
         board = self.board
         side = -self.side
         self.side = side
@@ -421,6 +491,94 @@ class Position:
         if piece == KING * side:
             self.kings[side] = from_sq
 
+    def make_null(self):
+        """Pass the turn (for null-move pruning in search). Undo with unmake_null()."""
+        self.history.append((0, EMPTY, self.castling, self.ep, self.halfmove,
+                             self.hash, self.mg, self.eg, self.phase))
+        self.hash ^= ZOBRIST_SIDE ^ ZOBRIST_EP[self.ep]
+        self.ep = 0
+        self.halfmove = 0  # repetition checks must not look back across a null move
+        self.side = -self.side
+
+    def unmake_null(self):
+        (_, _, self.castling, self.ep, self.halfmove,
+         self.hash, self.mg, self.eg, self.phase) = self.history.pop()
+        self.side = -self.side
+
+    # ---- Captures and draws (for search) -------------------------------------
+
+    def pseudo_captures(self):
+        """Pseudo-legal captures and queen promotions, for quiescence search."""
+        board = self.board
+        side = self.side
+        enemies = PIECES_OF[-side]
+        moves = []
+        append = moves.append
+        forward = 10 * side
+        promo_low, promo_high = (91, 98) if side == WHITE else (21, 28)
+        ep = self.ep
+        promo = QUEEN << 14
+
+        for sq in SQUARES:
+            piece = board[sq] * side
+            if piece <= 0:
+                continue
+            if piece == PAWN:
+                to = sq + forward
+                promoting = promo_low <= to <= promo_high
+                if promoting and board[to] == EMPTY:
+                    append(sq | to << 7 | promo)
+                for to in (sq + forward - 1, sq + forward + 1):
+                    if board[to] in enemies:
+                        append(sq | to << 7 | promo if promoting else sq | to << 7)
+                    elif to == ep:
+                        append(sq | to << 7 | EN_PASSANT << 17)
+            elif piece == KNIGHT or piece == KING:
+                for step in (KNIGHT_STEPS if piece == KNIGHT else KING_STEPS):
+                    to = sq + step
+                    if board[to] in enemies:
+                        append(sq | to << 7)
+            else:
+                if piece == BISHOP:
+                    steps = BISHOP_STEPS
+                elif piece == ROOK:
+                    steps = ROOK_STEPS
+                else:
+                    steps = KING_STEPS
+                for step in steps:
+                    to = sq + step
+                    target = board[to]
+                    while target == EMPTY:
+                        to += step
+                        target = board[to]
+                    if target in enemies:
+                        append(sq | to << 7)
+        return moves
+
+    def is_repetition(self, count=1):
+        """True if the current position occurred `count` times before (since the last capture
+        or pawn move). count=1 is what search uses; count=2 is a threefold repetition."""
+        key = self.hash
+        history = self.history
+        seen = 0
+        last = len(history) - self.halfmove
+        if last < 0:
+            last = 0
+        for index in range(len(history) - 2, last - 1, -2):
+            if history[index][5] == key:
+                seen += 1
+                if seen >= count:
+                    return True
+        return False
+
+    def has_non_pawn_material(self, side):
+        board = self.board
+        for sq in SQUARES:
+            piece = board[sq] * side
+            if 1 < piece < 6:
+                return True
+        return False
+
     # ---- Helpers -------------------------------------------------------------
 
     def find_move(self, from_sq, to_sq, promotion=0):
@@ -442,6 +600,8 @@ class Position:
         clone.fullmove = self.fullmove
         clone.kings = self.kings[:]
         clone.history = self.history[:]
+        clone.hash = self.hash
+        clone.mg, clone.eg, clone.phase = self.mg, self.eg, self.phase
         return clone
 
 
