@@ -7,8 +7,10 @@
 - Pruning: null move, reverse futility, late move reductions. Check extension.
 - Draws: repetition (one earlier occurrence counts inside the search) and the 50-move rule.
 
-Time: `search()` takes a time budget. It never starts an iteration it is unlikely to finish
-(soft limit), and aborts mid-iteration at the hard limit, returning the best move found so far.
+Time: `search()` takes a hard limit (never exceeded: the search aborts mid-iteration and returns
+the best move found so far) and a soft limit (no new iteration starts after it). The soft limit
+is scaled after each iteration: shorter when the best move has stayed the same for several
+iterations, longer when the best move just changed or the score dropped.
 """
 import time
 
@@ -27,6 +29,9 @@ ORDER_VALUE = (0, 100, 320, 330, 500, 900, 20000, 0)
 DELTA_MARGIN = 200
 RFP_MARGIN = 120
 MAX_PLY = 128
+
+# Soft-limit scale by how many iterations in a row kept the same best move (index capped at 5).
+STABILITY_SCALE = (1.5, 1.2, 1.0, 0.85, 0.7, 0.55)
 
 
 class SearchAborted(Exception):
@@ -52,8 +57,10 @@ class Searcher:
 
     # ---- Driver --------------------------------------------------------------
 
-    def search(self, position, time_limit=5.0, max_depth=64, info=None):
-        """Best move for the side to move within about time_limit seconds.
+    def search(self, position, time_limit=5.0, max_depth=64, info=None, soft_limit=None):
+        """Best move for the side to move within time_limit seconds (the hard limit).
+
+        soft_limit (default half of time_limit) is the usual time to spend; see time_scale().
 
         Returns (move, score, depth). move is None only if there are no legal moves.
         info, if given, is called after each finished iteration with a dict
@@ -63,7 +70,7 @@ class Searcher:
         self.reset_stats()
         self.start = time.perf_counter()
         self.hard_deadline = self.start + time_limit
-        soft_deadline = self.start + time_limit * 0.5
+        soft = time_limit * 0.5 if soft_limit is None else min(soft_limit, time_limit)
         self.killers = [[0, 0] for _ in range(MAX_PLY + 2)]
         self.history = [0] * 16384
         if len(self.tt) > self.tt_max_entries:
@@ -78,6 +85,7 @@ class Searcher:
             max_depth = min(max_depth, 1)  # forced move: just get a score
 
         score = 0
+        stable = 0
         for depth in range(1, max_depth + 1):
             try:
                 score = self.aspiration(position, depth, score)
@@ -86,7 +94,9 @@ class Searcher:
                 # since beaten it is at least as good a choice.
                 best_move = self.root_best
                 break
+            previous_move, previous_score = best_move, best_score
             best_move, best_score, completed_depth = self.root_best, score, depth
+            stable = stable + 1 if best_move == previous_move else 0
             if info is not None:
                 elapsed = time.perf_counter() - self.start
                 info({
@@ -100,7 +110,8 @@ class Searcher:
                 })
             if abs(score) > MATE_BOUND and depth > 2 * (MATE - abs(score)) + 2:
                 break  # a forced mate was found and verified
-            if time.perf_counter() >= soft_deadline:
+            scale = time_scale(depth, stable, previous_score, score)
+            if time.perf_counter() - self.start >= soft * scale:
                 break
         return best_move, best_score, completed_depth
 
@@ -134,6 +145,8 @@ class Searcher:
             seen.add(position.hash)
             pv.append(move)
             position.make(move)
+            if position.is_repetition():
+                break  # the game is drawn here; match runners warn about PVs that go on
         for _ in pv:
             position.unmake()
         return pv
@@ -355,6 +368,23 @@ class Searcher:
     def check_time(self):
         if self.stop_requested or time.perf_counter() >= self.hard_deadline:
             raise SearchAborted
+
+
+def time_scale(depth, stable, previous_score, score):
+    """How much of the soft limit to use before stopping, after a finished iteration.
+
+    The first iterations are too shallow to say anything, so they use the plain soft limit.
+    After that, a best move that has survived several iterations means more time is unlikely
+    to change it (stop sooner), while a new best move or a falling score means the position
+    is unclear (keep searching). The hard limit always applies on top of this.
+    """
+    if depth < 5:
+        return 1.0
+    scale = STABILITY_SCALE[min(stable, len(STABILITY_SCALE) - 1)]
+    drop = previous_score - score
+    if drop > 20 and abs(score) < MATE_BOUND:
+        scale *= 1 + min(drop, 100) / 200  # up to 1.5x when the score falls a pawn or more
+    return scale
 
 
 def format_score(score):

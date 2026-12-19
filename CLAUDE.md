@@ -25,8 +25,9 @@ Plain Python, no package, run from the repo root. Python 3.14, Tkinter, and `req
 | `bots.py` | Bot strategies: `SearchBot` (uses `search.py`, default 5 s per move, hard cap 50 s) and `RandomBot`. |
 | `gui.py` | Tkinter GUI: human picks a color and plays against `SearchBot` (`BOT_MOVE_TIME`, searched in a background thread). Pieces are PNG images from `assets/pieces/<set>/<size>/` (`PIECE_SET` picks the set; see `assets/pieces/README.md`). |
 | `knowledge.py` | Opening book (Polyglot) and Syzygy tablebase lookups via python-chess. `Knowledge().lookup(game)` returns a move or `None`; the GUI and `uci.py` try it before asking the bot. Data files go in `data/` (not committed, see `data/README.md`). |
-| `uci.py` | UCI front end (`python uci.py`) so match runners (fastchess, cutechess-cli), lichess-bot and chess GUIs can drive the bot. |
-| `match.py` | In-process games between two bots with a score and Elo estimate: `python match.py search random --games 20 --time 0.2`. |
+| `uci.py` | UCI front end (`python uci.py`) so match runners (fastchess, cutechess-cli), lichess-bot and chess GUIs can drive the bot. Time management (`time_budget()` gives soft and hard limits from the clock) and UCI options `OwnBook`, `SyzygyPath`, `Move Overhead`. |
+| `match.py` | In-process games between two bots with a score and Elo estimate: `python match.py search random --games 20 --time 0.2`. Smoke tests only; it can't compare two versions. |
+| `scripts/` | SPRT strength test of the working copy against `origin/main` with fastchess: `scripts\sprt.bat` (Windows) or `scripts/sprt.sh`. Guide in `scripts/README.md`. Downloads go to `tools/`, games to `games/` (both ignored). |
 | `bench.py` | Search speed benchmark: depth and nodes/s on fixed positions: `python bench.py 1 5`. |
 | `perft.py` | Perft node counter for checking move generation: `python perft.py <depth> ["<fen>"]`. |
 | `tests/` | `unittest` suite: perft, search (mates, tactics, time budget), incremental hash/eval, UCI protocol, FEN round trips, book and tablebase lookups (tiny KQvK/KRvK tables in `tests/data/syzygy`). |
@@ -59,7 +60,7 @@ No CI yet. Run the tests before every commit.
 
 - Search is pure Python at about 170k nodes/s: depth 8-9 in 1 s and 11-13 in 15 s in middlegames. Node speed and pruning are the main levers now.
 - Evaluation is PST-only: no pawn structure, king safety, mobility or passed-pawn terms yet.
-- Time management is simple: `uci.py` spends remaining/30 + 3/4 of the increment (at most a third of the clock, capped at 50 s); the search stops starting new iterations after half the budget.
+- Time management: `uci.py` gives the search a soft limit of remaining/movestogo (30 if not given) + 3/4 of the increment and a hard limit of 4x that (at most a third of the clock, always capped at 50 s). The search stops starting iterations at the soft limit scaled by `search.time_scale()`: down to 0.55x when the best move has been stable for 5+ iterations, up to 1.5x (x1.5 more if the score drops) when it just changed. No pondering.
 - `Chess.winning_eval()` now ends games on threefold repetition, the 50-move rule and insufficient material (K vs K, K+minor vs K).
 - `import chess` means the python-chess library. Our own game module is `game.py`; never name a file `chess.py` again.
 
@@ -69,7 +70,7 @@ No CI yet. Run the tests before every commit.
 - Respect the time limit in any search code: use iterative deepening with a time check, never a fixed depth that can blow past the budget.
 - Verify move generation changes with perft counts from the standard positions before trusting them.
 - Keep the GUI working; it is how Addie plays against the bot.
-- Run `python bench.py 1` before and after speed changes, and `python match.py` (or fastchess on two `uci.py` copies) for strength changes.
+- Run `python bench.py 1` before and after speed changes, and the SPRT script (`scripts/sprt.sh` or `scripts\sprt.bat`, new working copy vs `origin/main`) for strength changes. Report the final Elo, games and LLR.
 
 ## Plan and key decisions
 
@@ -81,3 +82,4 @@ _To be filled in as planning progresses. Record each decision with a date and a 
 - 2026-12-18: Opening book (Polyglot) and endgame tablebases (Syzygy, 3-4-5 piece) handle the start and end of the game, so search effort goes to the middlegame. Renamed `chess.py` to `game.py` so python-chess can be used to read them. Next: speed up move generation.
 - 2026-12-18: Own fast move generator (`position.py`: integer mailbox, make/unmake, pin-aware legality) instead of python-chess internally, so the core stays ours and search can update eval/hash inside make/unmake. Perft went from ~7k to ~1.7M nodes/s and matches python-chess on 57k random-game positions. Next: alpha-beta search with iterative deepening.
 - 2026-12-18: First search bot: negamax alpha-beta (PVS, iterative deepening, quiescence, TT, killers/history, null move, LMR) with PeSTO piece-square evaluation kept incrementally in make/unmake. Beat RandomBot 20-0 at 0.2 s/move; ~170k nodes/s. Next: time management refinements and SPRT matches against this version.
+- 2026-12-19: Time management with soft/hard limits and best-move stability scaling; SPRT testing with fastchess (`scripts/sprt.bat`, 8moves_v3 openings, book off, vs `origin/main`). New time management vs the old: +108 +/- 31 Elo over 298 games at 8+0.08, H1 accepted [0, 10]. Next: evaluation terms (pawn structure, king safety, mobility) and search speed, each checked with the SPRT script.

@@ -49,7 +49,17 @@ class Knowledge:
         if book_path.is_file():
             self.book = chess.polyglot.open_reader(book_path)
 
-        syzygy_path = Path(syzygy_path or os.environ.get("CHESS_BOT_SYZYGY", DEFAULT_SYZYGY))
+        self.open_tablebase(syzygy_path or os.environ.get("CHESS_BOT_SYZYGY", DEFAULT_SYZYGY))
+
+    def open_tablebase(self, syzygy_path):
+        """Use the Syzygy tables in syzygy_path; an empty or missing folder switches them off."""
+        if self.tablebase is not None:
+            self.tablebase.close()
+        self.tablebase = None
+        self.max_pieces = 0
+        if not syzygy_path:
+            return
+        syzygy_path = Path(syzygy_path)
         if syzygy_path.is_dir():
             # File names list the pieces, e.g. KQvK.rtbw is a 3-piece table.
             sizes = [len(path.stem) - 1 for path in syzygy_path.glob("*.rtbw")]
@@ -63,10 +73,11 @@ class Knowledge:
         if self.tablebase is not None:
             self.tablebase.close()
 
-    def lookup(self, game):
-        """Return (move, promote_to, source) from the book or tablebase, or None to search normally."""
+    def lookup(self, game, use_book=True):
+        """Return (move, promote_to, source) from the book or tablebase, or None to search normally.
+        use_book=False skips the opening book (e.g. in test matches that use an opening suite)."""
         board = to_board(game)
-        move = self.book_move(board)
+        move = self.book_move(board) if use_book else None
         source = "book"
         if move is None:
             move = self.tablebase_move(board)

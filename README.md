@@ -10,6 +10,8 @@ Project structure
 - `knowledge.py` plays opening book and endgame tablebase moves (see `data/README.md`).
 - `uci.py` runs the bot as a UCI engine; `perft.py` checks move generation.
 - `match.py` plays bots against each other; `bench.py` measures search speed.
+- `scripts/sprt.bat` (Windows) or `scripts/sprt.sh` tests a change against the last merged
+  version with fastchess; see `scripts/README.md`.
 
 Run the graphical game from the project folder:
 

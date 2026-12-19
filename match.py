@@ -8,8 +8,8 @@ plies from the start position) is played twice with colors swapped, so neither s
 luckier openings. Games end on mate, stalemate, threefold repetition, the 50-move rule,
 insufficient material, or a draw at --max-plies. The opening book is not used.
 
-For proper SPRT testing against a previous version, run two copies of uci.py under fastchess
-or cutechess-cli instead (see CLAUDE.md).
+To compare two versions properly, use the SPRT script instead (scripts\sprt.bat on Windows,
+scripts/sprt.sh elsewhere; see scripts/README.md).
 """
 import argparse
 import math
