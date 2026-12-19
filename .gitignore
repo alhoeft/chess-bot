@@ -4,3 +4,4 @@ data/*
 !data/README.md
 tools/
 games/
+tuning/*.npz
