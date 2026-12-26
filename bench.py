@@ -2,13 +2,15 @@
 
     python bench.py            # 1 s per position
     python bench.py 5 15       # 5 s and 15 s per position
+    python bench.py --depth 9  # time and nodes needed to finish depth 9
 
+Fixed depth is the best check of a pure speed-up: the node counts must stay the same.
 Use it to compare speed before and after a change (same machine, nothing else running).
 """
 import sys
 import time
 
-from position import Position
+from position import Position, move_to_uci
 from search import Searcher
 
 POSITIONS = {
@@ -21,7 +23,23 @@ POSITIONS = {
 }
 
 
+def fixed_depth(depth):
+    total_nodes, total_time = 0, 0.0
+    for name, fen in POSITIONS.items():
+        searcher = Searcher()
+        start = time.perf_counter()
+        move, score, _ = searcher.search(Position(fen), 600, max_depth=depth)
+        elapsed = time.perf_counter() - start
+        total_nodes += searcher.nodes
+        total_time += elapsed
+        print(f"{name:13} {searcher.nodes:9} nodes  {elapsed:6.2f} s  {move_to_uci(move)} {score}")
+    print(f"total {total_nodes} nodes, {total_time:.2f} s, {total_nodes / total_time:.0f} nodes/s")
+
+
 def main():
+    if sys.argv[1:2] == ["--depth"]:
+        fixed_depth(int(sys.argv[2]))
+        return
     budgets = [float(arg) for arg in sys.argv[1:]] or [1.0]
     for budget in budgets:
         print(f"--- {budget:g} s per position ---")

@@ -1,4 +1,5 @@
 """Search, evaluation, hashing and the SearchBot/UCI wiring."""
+import gc
 import io
 import random
 import time
@@ -9,7 +10,8 @@ from evaluation import evaluate, full_scores
 from game import Chess
 from knowledge import Knowledge
 from player import Player
-from position import START_FEN, Position, move_to_uci
+from position import (ATTACK_BIT, ATTACK_RELATION, EN_PASSANT, LINE, ON_LINE, QUEEN, START_FEN, Position,
+                      move_to_uci)
 from search import MATE_BOUND, Searcher, format_score, time_scale
 from timeman import SearchLimits, time_budget
 from uci import UCIEngine
@@ -213,6 +215,45 @@ class BotAndUCITest(unittest.TestCase):
         lines = out.getvalue().splitlines()
         self.assertIn("readyok", lines)
         self.assertTrue(lines[-1].startswith("bestmove "))
+
+
+class ShortcutTest(unittest.TestCase):
+    """The search's cheap king-safety shortcuts must agree with is_attacked()."""
+
+    def test_line_and_relation_shortcuts(self):
+        rng = random.Random(5)
+        for _ in range(40):
+            position = Position()
+            for _ in range(80):
+                side = position.side
+                in_check = position.in_check()
+                king, enemy_king = position.kings[side], position.kings[-side]
+                moves = position.pseudo_legal_moves()
+                for move in moves:
+                    from_sq, to_sq, special = move & 127, move >> 7 & 127, move >> 14
+                    position.make(move)
+                    exposed = position.is_attacked(position.kings[side], -side)
+                    if not (in_check or from_sq == king or special):
+                        line = LINE[king][from_sq]
+                        self.assertEqual(exposed, line is not None and position.line_attacked(line, -side))
+                    if position.is_attacked(enemy_king, side) and not special:
+                        relation = ATTACK_RELATION[enemy_king]
+                        self.assertTrue(relation[to_sq] & ATTACK_BIT[position.board[to_sq]]
+                                        or relation[from_sq] & ON_LINE)
+                    position.unmake()
+                captures = {move for move in moves
+                            if position.board[move >> 7 & 127] or move >> 17 == EN_PASSANT
+                            or move >> 14 & 7}
+                captures = {move for move in captures if move >> 14 & 7 in (0, QUEEN)}
+                self.assertEqual(set(position.pseudo_captures()), captures)
+                legal = position.legal_moves()
+                if not legal:
+                    break
+                position.make(rng.choice(legal))
+
+    def test_garbage_collector_restored(self):
+        Searcher().search(Position(), 0.05)
+        self.assertTrue(gc.isenabled())
 
 
 class DrawRulesTest(unittest.TestCase):

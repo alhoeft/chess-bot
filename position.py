@@ -55,6 +55,85 @@ PIECES_OF = {
     BLACK: frozenset(range(-6, 0)),
 }
 
+# Empty-board attack relation between a king square and another square, one bit per kind of
+# attacker: ATTACK_RELATION[king][sq] & ATTACK_BIT[piece] is nonzero if that piece on sq would
+# attack the king with nothing in between. Search uses it to skip most is_attacked() calls:
+# a piece that is not on a line with its own king can't be pinned, and a move whose squares
+# have no relation to the enemy king can't give check.
+ON_LINE = 1 << QUEEN
+ATTACK_BIT = [0] * 13
+for _piece in (PAWN, KNIGHT, BISHOP, ROOK, QUEEN):
+    ATTACK_BIT[_piece] = ATTACK_BIT[-_piece] = 1 << _piece
+ATTACK_BIT[-PAWN] = 1  # pawns of the two sides attack in opposite directions
+
+
+def _attack_relation(king):
+    relation = [0] * 120
+    if king not in SQUARES:
+        return relation
+    for steps, bit in ((BISHOP_STEPS, 1 << BISHOP), (ROOK_STEPS, 1 << ROOK)):
+        for step in steps:
+            sq = king + step
+            while sq in SQUARES:
+                relation[sq] = bit | ON_LINE
+                sq += step
+    for side in (WHITE, BLACK):
+        for sq in (king - 10 * side - 1, king - 10 * side + 1):
+            if sq in SQUARES:
+                relation[sq] |= ATTACK_BIT[PAWN * side]
+    for step in KNIGHT_STEPS:
+        if king + step in SQUARES:
+            relation[king + step] |= 1 << KNIGHT
+    return relation
+
+
+# LINE[king][sq] = (squares from the king out through sq to the edge, the slider that moves along
+# that line: BISHOP or ROOK), or None if they don't share a line.
+LINE = [[None] * 120 for _ in range(120)]
+for _king in SQUARES:
+    for _steps, _slider in ((BISHOP_STEPS, BISHOP), (ROOK_STEPS, ROOK)):
+        for _step in _steps:
+            _squares = []
+            _sq = _king + _step
+            while _sq in SQUARES:
+                _squares.append(_sq)
+                _sq += _step
+            for _sq in _squares:
+                LINE[_king][_sq] = (tuple(_squares), _slider)
+
+ATTACK_RELATION = [_attack_relation(king) for king in range(120)]
+
+
+
+def _jumps(steps):
+    """Per square, the board squares these single steps reach."""
+    return [tuple(sq + step for step in steps if sq + step in SQUARES) if sq in SQUARES else ()
+            for sq in range(120)]
+
+
+def _rays(steps):
+    """Per square, one tuple of squares per direction, nearest first. Precomputed so that move
+    generation loops over tuples instead of stepping square by square and testing for OFF."""
+    table = []
+    for sq in range(120):
+        rays = []
+        for step in steps if sq in SQUARES else ():
+            ray = []
+            to = sq + step
+            while to in SQUARES:
+                ray.append(to)
+                to += step
+            if ray:
+                rays.append(tuple(ray))
+        table.append(tuple(rays))
+    return table
+
+
+KNIGHT_JUMPS = _jumps(KNIGHT_STEPS)
+KING_JUMPS = _jumps(KING_STEPS)
+# Indexed by piece type; only bishop, rook and queen have rays.
+RAYS = (None, None, None, _rays(BISHOP_STEPS), _rays(ROOK_STEPS), _rays(KING_STEPS))
+
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 # Zobrist keys: ZOBRIST[piece][square] (negative pieces wrap to the end of the list),
@@ -274,6 +353,17 @@ class Position:
                 return True
         return False
 
+    def line_attacked(self, line, by):
+        """True if a slider of side `by` attacks the king along line, an entry of LINE. Much
+        cheaper than is_attacked() when only this line can have changed."""
+        board = self.board
+        squares, slider = line
+        for sq in squares:
+            piece = board[sq]
+            if piece:
+                return piece == slider * by or piece == QUEEN * by
+        return False
+
     def in_check(self, side=None):
         side = side or self.side
         return self.is_attacked(self.kings[side], -side)
@@ -318,10 +408,9 @@ class Position:
         promo_low, promo_high = (91, 98) if side == WHITE else (21, 28)
         ep = self.ep
 
-        for sq in SQUARES:
+        own = PIECES_OF[side]
+        for sq in [sq for sq in SQUARES if board[sq] in own]:
             piece = board[sq] * side
-            if piece <= 0:
-                continue
             if piece == PAWN:
                 to = sq + forward
                 if board[to] == EMPTY:
@@ -342,26 +431,18 @@ class Position:
                     elif to == ep:
                         append(sq | to << 7 | EN_PASSANT << 17)
             elif piece == KNIGHT or piece == KING:
-                for step in (KNIGHT_STEPS if piece == KNIGHT else KING_STEPS):
-                    to = sq + step
+                for to in (KNIGHT_JUMPS if piece == KNIGHT else KING_JUMPS)[sq]:
                     target = board[to]
                     if target == EMPTY or target in enemies:
                         append(sq | to << 7)
             else:
-                if piece == BISHOP:
-                    steps = BISHOP_STEPS
-                elif piece == ROOK:
-                    steps = ROOK_STEPS
-                else:
-                    steps = KING_STEPS
-                for step in steps:
-                    to = sq + step
-                    target = board[to]
-                    while target == EMPTY:
-                        append(sq | to << 7)
-                        to += step
+                for ray in RAYS[piece][sq]:
+                    for to in ray:
                         target = board[to]
-                    if target in enemies:
+                        if target:
+                            if target in enemies:
+                                append(sq | to << 7)
+                            break
                         append(sq | to << 7)
 
         if self.castling:
@@ -557,10 +638,9 @@ class Position:
         ep = self.ep
         promo = QUEEN << 14
 
-        for sq in SQUARES:
+        own = PIECES_OF[side]
+        for sq in [sq for sq in SQUARES if board[sq] in own]:
             piece = board[sq] * side
-            if piece <= 0:
-                continue
             if piece == PAWN:
                 to = sq + forward
                 promoting = promo_low <= to <= promo_high
@@ -572,25 +652,17 @@ class Position:
                     elif to == ep:
                         append(sq | to << 7 | EN_PASSANT << 17)
             elif piece == KNIGHT or piece == KING:
-                for step in (KNIGHT_STEPS if piece == KNIGHT else KING_STEPS):
-                    to = sq + step
+                for to in (KNIGHT_JUMPS if piece == KNIGHT else KING_JUMPS)[sq]:
                     if board[to] in enemies:
                         append(sq | to << 7)
             else:
-                if piece == BISHOP:
-                    steps = BISHOP_STEPS
-                elif piece == ROOK:
-                    steps = ROOK_STEPS
-                else:
-                    steps = KING_STEPS
-                for step in steps:
-                    to = sq + step
-                    target = board[to]
-                    while target == EMPTY:
-                        to += step
+                for ray in RAYS[piece][sq]:
+                    for to in ray:
                         target = board[to]
-                    if target in enemies:
-                        append(sq | to << 7)
+                        if target:
+                            if target in enemies:
+                                append(sq | to << 7)
+                            break
         return moves
 
     def is_repetition(self, count=1):
