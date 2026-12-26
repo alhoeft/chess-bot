@@ -78,11 +78,15 @@ class Chess:
         last_row = 7 if piece.color == "white" else 0
         return isinstance(piece, Pawn) and new_y == last_row
 
+    def find_move(self, old_x, old_y, new_x, new_y, promote_to=None):
+        """The legal position.py move int between two squares, or None. promote_to as in push()."""
+        promotion = PROMOTION_CODES.get(promote_to, QUEEN)
+        return self.position.find_move(square(old_x, old_y), square(new_x, new_y), promotion)
+
     def push(self, old_x, old_y, new_x, new_y, promote_to=None):
         """Make a legal move and hand the turn to the other side.
         promote_to is a piece class (Queen, Rook, Bishop, Knight); queen if None."""
-        promotion = PROMOTION_CODES.get(promote_to, QUEEN)
-        move = self.position.find_move(square(old_x, old_y), square(new_x, new_y), promotion)
+        move = self.find_move(old_x, old_y, new_x, new_y, promote_to)
         if move is None:
             raise ValueError(f"Illegal move {(old_x, old_y, new_x, new_y)}")
         self.position.make(move)

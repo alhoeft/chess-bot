@@ -8,6 +8,7 @@ import chess.polyglot
 
 from game import Chess
 from knowledge import Knowledge
+from player import Player
 from uci import UCIEngine
 
 SYZYGY_DIR = Path(__file__).resolve().parent / "data" / "syzygy"  # KQvK and KRvK only
@@ -82,7 +83,7 @@ class BookTest(unittest.TestCase):
     def test_uci_engine_uses_book(self):
         import io
         out = io.StringIO()
-        engine = UCIEngine(out=out, knowledge=self.knowledge)
+        engine = UCIEngine(out=out, player=Player(knowledge=self.knowledge))
         engine.handle("position startpos")
         engine.handle("go movetime 100")
         self.assertEqual(out.getvalue().splitlines()[-1], "bestmove e2e4")

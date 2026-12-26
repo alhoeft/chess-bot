@@ -8,7 +8,8 @@ Project structure
 - `search.py` and `evaluation.py` are the search and the position evaluation; `position.py` is the fast board.
 - `gui.py` contains the simple Tkinter graphical interface.
 - `knowledge.py` plays opening book and endgame tablebase moves (see `data/README.md`).
-- `uci.py` runs the bot as a UCI engine; `perft.py` checks move generation.
+- `player.py` picks each move (book, tablebase, then search) and `timeman.py` decides how long to think.
+- `uci.py` runs the bot as a UCI engine (an adapter from the UCI protocol to `player.py`); `perft.py` checks move generation.
 - `match.py` plays bots against each other; `bench.py` measures search speed.
 - `scripts/sprt.bat` (Windows) or `scripts/sprt.sh` tests a change against the last merged
   version with fastchess; see `scripts/README.md`.

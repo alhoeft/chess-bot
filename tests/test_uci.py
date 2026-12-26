@@ -4,7 +4,9 @@ import sys
 import unittest
 from pathlib import Path
 
-from uci import UCIEngine, parse_position
+from pieces import Knight
+from player import Player
+from uci import UCIEngine, parse_go, parse_position
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -43,6 +45,29 @@ class UCITest(unittest.TestCase):
         output = self.run_commands("position startpos moves f2f3 e7e5 g2g4 d8h4", "go")
         self.assertEqual(output[-1], "bestmove 0000")
 
+    def test_parse_go(self):
+        args = "wtime 60000 btime 30000 winc 1000 binc 500 movestogo 12".split()
+        white, black = parse_go(args, True), parse_go(args, False)
+        self.assertEqual((white.remaining, white.increment, white.moves_to_go), (60, 1, 12))
+        self.assertEqual((black.remaining, black.increment, black.moves_to_go), (30, 0.5, 12))
+        self.assertIsNone(white.move_time)
+        self.assertEqual(parse_go(["movetime", "250"], True).move_time, 0.25)
+        self.assertEqual(parse_go(["depth", "7"], True).depth, 7)
+        self.assertTrue(parse_go(["infinite"], True).infinite)
+
+    def test_engine_only_translates(self):
+        class FakePlayer:
+            def choose_move(self, game, limits, info=None):
+                self.limits = limits
+                return game.find_move(0, 6, 0, 7, Knight), "tablebase"
+
+        out, player = io.StringIO(), FakePlayer()
+        engine = UCIEngine(player=player, out=out)
+        engine.handle("position fen 8/P6k/8/8/8/8/8/K7 w - - 0 1")
+        engine.handle("go movetime 300")
+        self.assertEqual(player.limits.move_time, 0.3)
+        self.assertEqual(out.getvalue().splitlines(), ["info string tablebase move", "bestmove a7a8n"])
+
     def test_options(self):
         output = self.run_commands("uci")
         self.assertIn("option name OwnBook type check default true", output)
@@ -51,9 +76,9 @@ class UCITest(unittest.TestCase):
         engine.handle("setoption name Move Overhead value 120")
         engine.handle("setoption name SyzygyPath value <empty>")
         engine.handle("setoption name Hash value 64")  # unknown options are ignored
-        self.assertFalse(engine.own_book)
-        self.assertAlmostEqual(engine.move_overhead, 0.12)
-        self.assertIsNone(engine.knowledge.tablebase)
+        self.assertFalse(engine.player.use_book)
+        self.assertAlmostEqual(engine.player.move_overhead, 0.12)
+        self.assertIsNone(engine.player.knowledge.tablebase)
 
     def test_own_book_false_skips_book(self):
         class AlwaysBook:
@@ -61,7 +86,7 @@ class UCITest(unittest.TestCase):
                 return ((4, 1, 4, 3), None, "book") if use_book else None
 
         out = io.StringIO()
-        engine = UCIEngine(out=out, knowledge=AlwaysBook())
+        engine = UCIEngine(out=out, player=Player(knowledge=AlwaysBook()))
         engine.handle("position startpos")
         engine.handle("go movetime 200")
         self.assertIn("info string book move", out.getvalue())

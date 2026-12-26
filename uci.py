@@ -1,36 +1,25 @@
 """UCI front end so the bot can be run by fastchess/cutechess, lichess-bot, or any chess GUI.
 
+This is an Adapter: chess programs speak the UCI text protocol, player.Player has a Python
+interface, and UCIEngine translates between the two. Choosing moves belongs in player.py and
+time management in timeman.py, not here.
+
 Run it as an engine with:  python uci.py
 Protocol reference: https://backscattering.de/chess/uci/
 """
 import sys
 import threading
 
-from bots import DEFAULT_MOVE_TIME, MAX_MOVE_TIME, SearchBot
 from game import Chess
-from knowledge import Knowledge
 from pieces import Bishop, Knight, Queen, Rook
-from position import move_to_uci as position_move_to_uci
+from player import Player
+from position import move_to_uci
 from search import format_info
+from timeman import MOVE_OVERHEAD, SearchLimits
 
 ENGINE_NAME = "chess-bot"
 ENGINE_AUTHOR = "alhoeft"
-FILES = "abcdefgh"
 PROMOTION_LETTERS = {"q": Queen, "r": Rook, "b": Bishop, "n": Knight}
-MOVE_OVERHEAD = 0.05  # seconds kept back per move for process and GUI lag (UCI option "Move Overhead")
-DEFAULT_MOVES_TO_GO = 30  # moves left to plan for when the GUI doesn't say ('movestogo')
-
-
-def square_name(x, y):
-    return f"{FILES[x]}{y + 1}"
-
-
-def move_to_uci(game, move, promote_letter="q"):
-    old_x, old_y, new_x, new_y = move
-    text = square_name(old_x, old_y) + square_name(new_x, new_y)
-    if game.is_promotion(*move):
-        text += promote_letter
-    return text
 
 
 def apply_uci_move(game, text):
@@ -58,42 +47,25 @@ def parse_position(tokens):
     return game
 
 
-def time_budget(go_args, white_to_move, overhead=MOVE_OVERHEAD):
-    """(soft, hard) seconds to think, from the 'go' arguments.
-
-    hard is never exceeded (the search aborts at it) and is always at most MAX_MOVE_TIME,
-    under the 60 s goal. soft is the usual time to spend: the search starts no new iteration
-    after it, scaled by how stable the best move is (search.time_scale()).
-
-    With a clock, a move gets about remaining / movestogo (30 when not given) plus 3/4 of the
-    increment as its soft limit, and up to 4 times that as its hard limit, but never more than
-    a third of the clock (or 3/4 of it on the last move before the next time control).
-    """
+def parse_go(args, white_to_move):
+    """'go' arguments (milliseconds, both clocks) -> SearchLimits for the side to move (seconds)."""
     values = {}
-    tokens = list(go_args)
-    for name, value in zip(tokens, tokens[1:]):
+    for name, value in zip(args, args[1:]):
         if value.lstrip("-").isdigit():
             values[name] = int(value)
-    clock = "wtime" if white_to_move else "btime"
-    if "movetime" in values:
-        hard = values["movetime"] / 1000 - overhead
-        soft = hard * 0.5
-    elif "infinite" in tokens or (clock not in values and ("depth" in values or "nodes" in values)):
-        soft = hard = MAX_MOVE_TIME
-    elif clock in values:
-        remaining = max(values[clock] / 1000 - overhead, 0)
-        increment = values.get("winc" if white_to_move else "binc", 0) / 1000
-        moves_to_go = max(values.get("movestogo", DEFAULT_MOVES_TO_GO), 1)
-        base = remaining / moves_to_go + increment * 0.75
-        cap = remaining * (0.75 if moves_to_go == 1 else 1 / 3)
-        hard = min(base * 4, cap)
-        soft = min(base, hard)
-    else:
-        hard = DEFAULT_MOVE_TIME
-        soft = hard * 0.5
-    hard = max(0.01, min(hard, MAX_MOVE_TIME))
-    soft = max(0.005, min(soft, hard))
-    return soft, hard
+
+    def seconds(name):
+        return values[name] / 1000 if name in values else None
+
+    return SearchLimits(
+        move_time=seconds("movetime"),
+        remaining=seconds("wtime" if white_to_move else "btime"),
+        increment=seconds("winc" if white_to_move else "binc") or 0.0,
+        moves_to_go=values.get("movestogo"),
+        depth=values.get("depth"),
+        nodes=values.get("nodes"),
+        infinite="infinite" in args,
+    )
 
 
 def parse_setoption(args):
@@ -107,19 +79,18 @@ def parse_setoption(args):
 
 
 class UCIEngine:
-    """threaded=True (used by main) searches in a background thread so 'stop' and 'isready'
+    """Adapter from UCI commands (handle()) to a Player.
+
+    threaded=True (used by main) searches in a background thread so 'stop' and 'isready'
     are answered while thinking; the default runs 'go' to completion, which tests rely on."""
 
-    def __init__(self, bot=None, out=sys.stdout, knowledge=None, threaded=False):
-        self.bot = bot or SearchBot()
+    def __init__(self, player=None, out=sys.stdout, threaded=False):
+        self.player = player or Player()
         self.out = out
-        self.knowledge = knowledge or Knowledge()
         self.game = Chess()
         self.threaded = threaded
         self.search_thread = None
         self.output_lock = threading.Lock()
-        self.own_book = True
-        self.move_overhead = MOVE_OVERHEAD
 
     def send(self, line):
         with self.output_lock:
@@ -146,8 +117,7 @@ class UCIEngine:
         elif command == "ucinewgame":
             self.wait_for_search()
             self.game = Chess()
-            if hasattr(self.bot, "new_game"):
-                self.bot.new_game()
+            self.player.new_game()
         elif command == "position":
             self.wait_for_search()
             self.game = parse_position(args)
@@ -171,56 +141,32 @@ class UCIEngine:
 
     def set_option(self, name, value):
         if name == "ownbook":
-            self.own_book = value.lower() != "false"
+            self.player.use_book = value.lower() != "false"
         elif name == "syzygypath":
             if value == "<default>":
                 return
-            self.knowledge.open_tablebase("" if value in ("", "<empty>") else value)
+            self.player.open_tablebase("" if value in ("", "<empty>") else value)
         elif name == "move overhead" and value.isdigit():
-            self.move_overhead = int(value) / 1000
+            self.player.move_overhead = int(value) / 1000
         # Unknown options (e.g. Hash, Threads from a GUI) are ignored.
 
     def go(self, go_args):
-        self.send(f"bestmove {self.choose_move(go_args)}")
+        limits = parse_go(go_args, self.game.turn == "white")
+        move, source = self.player.choose_move(
+            self.game, limits, info=lambda data: self.send(format_info(data)))
+        if source in ("book", "tablebase"):
+            self.send(f"info string {source} move")
+        self.send(f"bestmove {move_to_uci(move) if move is not None else '0000'}")
 
     def stop_search(self):
-        if self.search_thread is not None and hasattr(self.bot, "stop"):
-            self.bot.stop()
+        if self.search_thread is not None:
+            self.player.stop()
         self.wait_for_search()
 
     def wait_for_search(self):
         if self.search_thread is not None:
             self.search_thread.join()
             self.search_thread = None
-
-    def choose_move(self, go_args):
-        legal_moves = self.game.all_legal_moves()
-        if not legal_moves:
-            return "0000"
-        known = self.knowledge.lookup(self.game, use_book=self.own_book)
-        if known is not None:
-            move, promote_to, source = known
-            self.send(f"info string {source} move")
-            letter = {Queen: "q", Rook: "r", Bishop: "b", Knight: "n"}.get(promote_to, "q")
-            return move_to_uci(self.game, move, letter)
-        soft, hard = time_budget(go_args, self.game.turn == "white", self.move_overhead)
-        if isinstance(self.bot, SearchBot):
-            depth = None
-            if "depth" in go_args:
-                index = go_args.index("depth") + 1
-                if index < len(go_args) and go_args[index].isdigit():
-                    depth = int(go_args[index])
-            saved_depth = self.bot.max_depth
-            if depth:
-                self.bot.max_depth = depth
-            try:
-                move = self.bot.choose_move(self.game, hard, soft_limit=soft,
-                                            info=lambda data: self.send(format_info(data)))
-            finally:
-                self.bot.max_depth = saved_depth
-        else:
-            move = self.bot.choose_move(self.game, hard)
-        return position_move_to_uci(move)
 
 
 def main():
