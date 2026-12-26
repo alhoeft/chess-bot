@@ -46,7 +46,7 @@ HISTORY_MAX = 16384
 MAX_PLY = 128
 
 # Late move reductions by depth and move number (both capped at 63).
-LMR = [[int(0.6 + math.log(depth) * math.log(number) / 2.2) if depth > 2 and number > 2 else 0
+LMR = [[int(0.8 + math.log(depth) * math.log(number) / 1.9) if depth > 2 and number > 2 else 0
         for number in range(1, 65)] for depth in range(1, 65)]
 LMR.insert(0, LMR[0])
 
