@@ -12,6 +12,7 @@ the best move found so far) and a soft limit (no new iteration starts after it).
 is scaled after each iteration: shorter when the best move has stayed the same for several
 iterations, longer when the best move just changed or the score dropped.
 """
+import math
 import time
 
 from evaluation import evaluate
@@ -28,8 +29,24 @@ TT_MAX_ENTRIES = 2_000_000
 # Piece values for move ordering and delta pruning (index = piece type).
 ORDER_VALUE = (0, 100, 320, 330, 500, 900, 20000, 0)
 DELTA_MARGIN = 200
-RFP_MARGIN = 120
+RFP_MARGIN = 100  # reverse futility, per ply of depth left
+RFP_DEPTH = 6
+FUTILITY_MARGIN = 100  # futility pruning of quiet moves: base + per ply of depth left
+FUTILITY_PER_PLY = 100
+FUTILITY_DEPTH = 4
+RAZOR_MARGIN = 300  # razoring, per ply of depth left
+RAZOR_DEPTH = 2
+# Late move pruning: at these depths, stop looking at quiet moves after this many moves.
+LMP_COUNT = (0, 6, 9, 14, 21)
+LMP_DEPTH = len(LMP_COUNT) - 1
+IIR_DEPTH = 4  # reduce by one ply from this depth when there is no hash move
+HISTORY_MAX = 16384
 MAX_PLY = 128
+
+# Late move reductions by depth and move number (both capped at 63).
+LMR = [[int(0.6 + math.log(depth) * math.log(number) / 2.2) if depth > 2 and number > 2 else 0
+        for number in range(1, 65)] for depth in range(1, 65)]
+LMR.insert(0, LMR[0])
 
 # Soft-limit scale by how many iterations in a row kept the same best move (index capped at 5).
 STABILITY_SCALE = (1.5, 1.2, 1.0, 0.85, 0.7, 0.55)
@@ -195,15 +212,28 @@ class Searcher:
                         or (flag == UPPER and entry_score <= alpha)):
                     return entry_score
 
+        if depth >= IIR_DEPTH and not hash_move:
+            depth -= 1  # no idea what to try first: a cheaper search finds a hash move for next time
+
+        futile = False
         if not pv_node and not in_check:
             static_eval = evaluate(pos)
             # Reverse futility: far above beta at low depth, assume it holds.
-            if depth <= 3 and static_eval - RFP_MARGIN * depth >= beta and abs(beta) < MATE_BOUND:
+            if (depth <= RFP_DEPTH and static_eval - RFP_MARGIN * depth >= beta
+                    and -MATE_BOUND < beta < MATE_BOUND):
                 return static_eval
+            # Razoring: far below alpha near the leaves, only captures could help.
+            if depth <= RAZOR_DEPTH and static_eval + RAZOR_MARGIN * depth <= alpha:
+                score = self.quiesce(pos, alpha, beta, ply, False)
+                if score <= alpha:
+                    return score
+            # Futility: quiet moves won't bring the score up to alpha (used in the move loop).
+            futile = (depth <= FUTILITY_DEPTH and alpha > -MATE_BOUND
+                      and static_eval + FUTILITY_MARGIN + FUTILITY_PER_PLY * depth <= alpha)
             # Null move: if passing still beats beta, a real move will too.
             if (allow_null and depth >= 3 and static_eval >= beta
                     and pos.has_non_pawn_material(side)):
-                reduction = 3 + depth // 6
+                reduction = 3 + depth // 4 + min((static_eval - beta) // 200, 2)
                 pos.make_null()
                 try:
                     score = -self.negamax(pos, depth - 1 - reduction, -beta, -beta + 1, ply + 1, False, False)
@@ -212,7 +242,6 @@ class Searcher:
                 if score >= beta:
                     return beta if score > MATE_BOUND else score
 
-        moves = self.order_moves(pos, pos.pseudo_legal_moves(), hash_move, ply)
         board = pos.board
         killers = self.killers[ply]
         history = self.history
@@ -229,11 +258,17 @@ class Searcher:
         best_move = 0
         original_alpha = alpha
         legal = 0
-        for move in moves:
+        lmp_count = LMP_COUNT[depth] if depth <= LMP_DEPTH and not pv_node and not in_check else 1000
+        quiets_tried = []
+        lmr = LMR[depth if depth < 64 else 63]
+        for move in self.ordered_moves(pos, hash_move, ply):
             from_sq = move & 127
             to_sq = move >> 7 & 127
             special = move >> 14  # promotion, en passant, castling or double push
             quiet = board[to_sq] == EMPTY and (not special or special >> 3 and special >> 3 != EN_PASSANT)
+            if (quiet and legal and best_score > -MATE_BOUND and (futile or legal >= lmp_count)
+                    and not king_relation[to_sq] & ATTACK_BIT[board[from_sq]]):
+                continue  # futility and late move pruning (moves that may give check stay)
             make(move)
             # Only king moves, evasions, en passant and pieces on a line with the king can
             # leave the king attacked.
@@ -250,11 +285,16 @@ class Searcher:
                     score = -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, True, gives_check)
                 else:
                     reduction = 0
-                    if depth >= 3 and legal > 3 and quiet and not in_check and move != killers[0] \
-                            and move != killers[1]:
-                        reduction = 1 if legal < 8 else 2
-                        if gives_check:
-                            reduction = 0  # don't reduce checks
+                    if quiet and depth > 2 and legal > 2 and not in_check and not gives_check:
+                        reduction = lmr[legal if legal < 64 else 63]
+                        if reduction:
+                            if pv_node or move == killers[0] or move == killers[1]:
+                                reduction -= 1
+                            reduction -= history[move & 16383] // 6000
+                            if reduction < 0:
+                                reduction = 0
+                            elif reduction > depth - 2:
+                                reduction = depth - 2
                     score = -self.negamax(pos, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, True, gives_check)
                     if score > alpha and reduction:
                         score = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, True, gives_check)
@@ -275,10 +315,17 @@ class Searcher:
                             if killers[0] != move:
                                 killers[1] = killers[0]
                                 killers[0] = move
-                            history[move & 16383] += depth * depth
-                            if history[move & 16383] > 400_000:
-                                self.history = history = [value // 2 for value in history]
+                            # Reward this move and mark down the quiet moves that failed before
+                            # it. Changes shrink as a value nears +/- HISTORY_MAX.
+                            bonus = min(32 * depth * depth, 2000)
+                            index = move & 16383
+                            history[index] += bonus - history[index] * bonus // HISTORY_MAX
+                            for other in quiets_tried:
+                                index = other & 16383
+                                history[index] -= bonus + history[index] * bonus // HISTORY_MAX
                         break
+            if quiet:
+                quiets_tried.append(move)
 
         if legal == 0:
             return -MATE + ply if in_check else 0
@@ -316,6 +363,8 @@ class Searcher:
         board = pos.board
         side = pos.side
         scored = []
+        enemy_pawn = -side
+        ahead = 10 * side
         for move in pos.pseudo_captures():
             to_sq = move >> 7 & 127
             victim = PAWN if move >> 17 == EN_PASSANT else -board[to_sq] * side
@@ -325,7 +374,12 @@ class Searcher:
             # Delta pruning: even winning this piece for free can't raise alpha.
             if stand_pat + gain + DELTA_MARGIN <= alpha:
                 continue
-            scored.append((gain * 8 - ORDER_VALUE[board[move & 127] * side] // 100, move))
+            attacker = ORDER_VALUE[board[move & 127] * side]
+            # Skip captures that lose material: a bigger piece takes something defended by a pawn.
+            if attacker > gain + 50 and (board[to_sq + ahead - 1] == enemy_pawn
+                                         or board[to_sq + ahead + 1] == enemy_pawn):
+                continue
+            scored.append((gain * 8 - attacker // 100, move))
         scored.sort(reverse=True)
 
         make = pos.make
@@ -359,32 +413,40 @@ class Searcher:
                         break
         return best
 
-    def order_moves(self, pos, moves, hash_move, ply):
+    def ordered_moves(self, pos, hash_move, ply):
+        """Yield the pseudo-legal moves, most promising first. The hash move comes before the
+        others are even generated, since it often causes a cutoff on its own."""
+        if hash_move:
+            yield hash_move
         board = pos.board
         side = pos.side
         killer1, killer2 = self.killers[ply]
         history = self.history
+        enemy_pawn = -side
+        ahead = 10 * side
         scored = []
-        for move in moves:
-            if move == hash_move:
-                score = 10_000_000
+        for move in pos.pseudo_legal_moves():
+            to_sq = move >> 7 & 127
+            victim = board[to_sq]
+            if victim or move >> 14 & 7 or move >> 17 == EN_PASSANT:
+                gain = ORDER_VALUE[-victim * side] if victim else ORDER_VALUE[PAWN]
+                gain += ORDER_VALUE[move >> 14 & 7]
+                attacker = ORDER_VALUE[board[move & 127] * side]
+                score = 1_000_000 + gain * 8 - attacker // 100
+                if attacker > gain + 50 and (board[to_sq + ahead - 1] == enemy_pawn
+                                             or board[to_sq + ahead + 1] == enemy_pawn):
+                    score -= 2_000_000  # loses material: try it last
+            elif move == killer1:
+                score = 900_000
+            elif move == killer2:
+                score = 800_000
             else:
-                victim = board[move >> 7 & 127]
-                promotion = move >> 14 & 7
-                if victim or promotion or move >> 17 == EN_PASSANT:
-                    gain = ORDER_VALUE[-victim * side] if victim else ORDER_VALUE[PAWN]
-                    if promotion:
-                        gain += ORDER_VALUE[promotion]
-                    score = 1_000_000 + gain * 8 - ORDER_VALUE[board[move & 127] * side] // 100
-                elif move == killer1:
-                    score = 900_000
-                elif move == killer2:
-                    score = 800_000
-                else:
-                    score = history[move & 16383]
+                score = history[move & 16383]
             scored.append((score, move))
         scored.sort(reverse=True)
-        return [move for _, move in scored]
+        for _, move in scored:
+            if move != hash_move:
+                yield move
 
     def check_time(self):
         if self.stop_requested or time.perf_counter() >= self.hard_deadline:
