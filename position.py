@@ -87,6 +87,20 @@ def _attack_relation(king):
     return relation
 
 
+# LINE[king][sq] = (squares from the king out through sq to the edge, the slider that moves along
+# that line: BISHOP or ROOK), or None if they don't share a line.
+LINE = [[None] * 120 for _ in range(120)]
+for _king in SQUARES:
+    for _steps, _slider in ((BISHOP_STEPS, BISHOP), (ROOK_STEPS, ROOK)):
+        for _step in _steps:
+            _squares = []
+            _sq = _king + _step
+            while _sq in SQUARES:
+                _squares.append(_sq)
+                _sq += _step
+            for _sq in _squares:
+                LINE[_king][_sq] = (tuple(_squares), _slider)
+
 ATTACK_RELATION = [_attack_relation(king) for king in range(120)]
 
 
@@ -337,6 +351,17 @@ class Position:
                 piece = board[target]
             if piece == rook or piece == queen:
                 return True
+        return False
+
+    def line_attacked(self, line, by):
+        """True if a slider of side `by` attacks the king along line, an entry of LINE. Much
+        cheaper than is_attacked() when only this line can have changed."""
+        board = self.board
+        squares, slider = line
+        for sq in squares:
+            piece = board[sq]
+            if piece:
+                return piece == slider * by or piece == QUEEN * by
         return False
 
     def in_check(self, side=None):

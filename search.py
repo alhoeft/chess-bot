@@ -12,11 +12,12 @@ the best move found so far) and a soft limit (no new iteration starts after it).
 is scaled after each iteration: shorter when the best move has stayed the same for several
 iterations, longer when the best move just changed or the score dropped.
 """
+import gc
 import math
 import time
 
 from evaluation import evaluate
-from position import (ATTACK_BIT, ATTACK_RELATION, EMPTY, EN_PASSANT, ON_LINE, PAWN, QUEEN,
+from position import (ATTACK_BIT, ATTACK_RELATION, EMPTY, EN_PASSANT, LINE, ON_LINE, PAWN, QUEEN,
                       move_to_uci)
 
 INF = 1_000_000
@@ -24,7 +25,8 @@ MATE = 100_000
 MATE_BOUND = MATE - 1000  # scores beyond this are mates
 
 EXACT, LOWER, UPPER = 0, 1, 2
-TT_MAX_ENTRIES = 2_000_000
+TT_MAX_ENTRIES = 1_500_000  # checked between searches; twice this clears the table mid-search
+EVAL_CACHE_MAX = 1_000_000
 
 # Piece values for move ordering and delta pruning (index = piece type).
 ORDER_VALUE = (0, 100, 320, 330, 500, 900, 20000, 0)
@@ -59,6 +61,7 @@ class SearchAborted(Exception):
 class Searcher:
     def __init__(self, tt_max_entries=TT_MAX_ENTRIES):
         self.tt = {}
+        self.eval_cache = {}  # static evaluations by position hash; about half of them repeat
         self.tt_max_entries = tt_max_entries
         self.stop_requested = False
         self.reset_stats()
@@ -69,6 +72,7 @@ class Searcher:
 
     def new_game(self):
         self.tt.clear()
+        self.eval_cache.clear()
 
     def stop(self):
         self.stop_requested = True
@@ -84,6 +88,17 @@ class Searcher:
         info, if given, is called after each finished iteration with a dict
         (depth, seldepth, score, nodes, nps, time, pv), e.g. to print UCI info lines.
         """
+        # The search makes no reference cycles, and collections over its big tables cause pauses.
+        gc_was_enabled = gc.isenabled()
+        gc.disable()
+        try:
+            return self.iterate(position, time_limit, max_depth, info, soft_limit)
+        finally:
+            if gc_was_enabled:
+                gc.enable()
+
+    def iterate(self, position, time_limit, max_depth, info, soft_limit):
+        """Iterative deepening: search depth 1, 2, 3... until the time runs out."""
         self.stop_requested = False
         self.reset_stats()
         self.start = time.perf_counter()
@@ -217,7 +232,9 @@ class Searcher:
 
         futile = False
         if not pv_node and not in_check:
-            static_eval = evaluate(pos)
+            static_eval = self.eval_cache.get(key)
+            if static_eval is None:
+                static_eval = self.evaluate(pos)
             # Reverse futility: far above beta at low depth, assume it holds.
             if (depth <= RFP_DEPTH and static_eval - RFP_MARGIN * depth >= beta
                     and -MATE_BOUND < beta < MATE_BOUND):
@@ -248,11 +265,13 @@ class Searcher:
         make = pos.make
         unmake = pos.unmake
         is_attacked = pos.is_attacked
+        line_attacked = pos.line_attacked
         kings = pos.kings
 
         own_king = kings[side]
-        own_line = ATTACK_RELATION[own_king]
-        king_relation = ATTACK_RELATION[kings[-side]]
+        own_line = LINE[own_king]
+        enemy_king = kings[-side]
+        king_relation = ATTACK_RELATION[enemy_king]
 
         best_score = -INF
         best_move = 0
@@ -272,13 +291,14 @@ class Searcher:
             make(move)
             # Only king moves, evasions, en passant and pieces on a line with the king can
             # leave the king attacked.
-            if ((in_check or from_sq == own_king or own_line[from_sq] & ON_LINE or special)
-                    and is_attacked(kings[side], -side)):
+            line = own_line[from_sq]
+            if (is_attacked(kings[side], -side) if in_check or from_sq == own_king or special
+                    else line is not None and line_attacked(line, -side)):
                 unmake()
                 continue
             gives_check = ((king_relation[to_sq] & ATTACK_BIT[board[to_sq]]
                             or king_relation[from_sq] & ON_LINE or special)
-                           and is_attacked(kings[-side], side))
+                           and is_attacked(enemy_king, side))
             legal += 1
             try:
                 if legal == 1:
@@ -352,7 +372,21 @@ class Searcher:
         if ply > self.seldepth:
             self.seldepth = ply
 
-        stand_pat = evaluate(pos)
+        # Captures often transpose, so quiescence results go in the transposition table too (as
+        # depth 0). Any entry is at least as deep as this search.
+        key = pos.hash
+        entry = self.tt.get(key)
+        if entry is not None:
+            _, flag, score, _ = entry
+            if -MATE_BOUND < score < MATE_BOUND and (
+                    flag == EXACT or (flag == LOWER and score >= beta)
+                    or (flag == UPPER and score <= alpha)):
+                return score
+
+        original_alpha = alpha
+        stand_pat = self.eval_cache.get(key)
+        if stand_pat is None:
+            stand_pat = self.evaluate(pos)
         if stand_pat >= beta:
             return stand_pat
         if stand_pat > alpha:
@@ -385,22 +419,25 @@ class Searcher:
         make = pos.make
         unmake = pos.unmake
         is_attacked = pos.is_attacked
+        line_attacked = pos.line_attacked
         kings = pos.kings
         own_king = kings[side]
-        own_line = ATTACK_RELATION[own_king]
-        king_relation = ATTACK_RELATION[kings[-side]]
+        own_line = LINE[own_king]
+        enemy_king = kings[-side]
+        king_relation = ATTACK_RELATION[enemy_king]
         best = stand_pat
         for _, move in scored:
             make(move)
             from_sq = move & 127
-            if ((in_check or from_sq == own_king or own_line[from_sq] & ON_LINE or move >> 17)
-                    and is_attacked(kings[side], -side)):
+            line = own_line[from_sq]
+            if (is_attacked(kings[side], -side) if in_check or from_sq == own_king or move >> 17
+                    else line is not None and line_attacked(line, -side)):
                 unmake()
                 continue
             to_sq = move >> 7 & 127
             gives_check = ((king_relation[to_sq] & ATTACK_BIT[board[to_sq]]
                             or king_relation[from_sq] & ON_LINE or move >> 17)
-                           and is_attacked(kings[-side], side))
+                           and is_attacked(enemy_king, side))
             try:
                 score = -self.quiesce(pos, -beta, -alpha, ply + 1, gives_check)
             finally:
@@ -411,7 +448,18 @@ class Searcher:
                     alpha = score
                     if score >= beta:
                         break
+        if entry is None:
+            flag = LOWER if best >= beta else EXACT if best > original_alpha else UPPER
+            self.tt[key] = (0, flag, best, 0)
         return best
+
+    def evaluate(self, pos):
+        """evaluate() and remember the result in eval_cache."""
+        cache = self.eval_cache
+        if len(cache) >= EVAL_CACHE_MAX:
+            cache.clear()
+        score = cache[pos.hash] = evaluate(pos)
+        return score
 
     def ordered_moves(self, pos, hash_move, ply):
         """Yield the pseudo-legal moves, most promising first. The hash move comes before the
@@ -451,6 +499,8 @@ class Searcher:
     def check_time(self):
         if self.stop_requested or time.perf_counter() >= self.hard_deadline:
             raise SearchAborted
+        if len(self.tt) > 2 * self.tt_max_entries:
+            self.tt.clear()  # keeps memory bounded in long searches
 
 
 def time_scale(depth, stable, previous_score, score):
