@@ -64,6 +64,7 @@ class Searcher:
         self.eval_cache = {}  # static evaluations by position hash; about half of them repeat
         self.tt_max_entries = tt_max_entries
         self.stop_requested = False
+        self.history = [0] * 16384  # quiet move scores by from and to square
         self.reset_stats()
 
     def reset_stats(self):
@@ -73,6 +74,7 @@ class Searcher:
     def new_game(self):
         self.tt.clear()
         self.eval_cache.clear()
+        self.history = [0] * 16384
 
     def stop(self):
         self.stop_requested = True
@@ -105,7 +107,7 @@ class Searcher:
         self.hard_deadline = self.start + time_limit
         soft = time_limit * 0.5 if soft_limit is None else min(soft_limit, time_limit)
         self.killers = [[0, 0] for _ in range(MAX_PLY + 2)]
-        self.history = [0] * 16384
+        self.history = [value // 4 for value in self.history]  # still a good first guess
         if len(self.tt) > self.tt_max_entries:
             self.tt.clear()
 
@@ -439,7 +441,12 @@ class Searcher:
                             or king_relation[from_sq] & ON_LINE or move >> 17)
                            and is_attacked(enemy_king, side))
             try:
-                score = -self.quiesce(pos, -beta, -alpha, ply + 1, gives_check)
+                if gives_check:
+                    # Standing pat in check is unsound: search every reply (the check extension
+                    # makes this one ply).
+                    score = -self.negamax(pos, 0, -beta, -alpha, ply + 1, False, True)
+                else:
+                    score = -self.quiesce(pos, -beta, -alpha, ply + 1, False)
             finally:
                 unmake()
             if score > best:
