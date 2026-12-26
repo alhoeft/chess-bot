@@ -1,10 +1,15 @@
 """Alpha-beta search on position.Position.
 
 - Negamax with principal variation search (PVS), iterative deepening and aspiration windows.
-- Quiescence search over captures, with delta pruning.
-- Transposition table (a dict keyed by the Zobrist hash).
-- Move ordering: hash move, MVV-LVA captures, two killer moves per ply, history heuristic.
-- Pruning: null move, reverse futility, late move reductions. Check extension.
+- Quiescence search over captures, with delta pruning and no captures that lose a bigger piece to
+  a pawn; replies to checks are searched in full.
+- Transposition table (a dict keyed by the Zobrist hash), also used by quiescence, and a cache of
+  static evaluations.
+- Move ordering: hash move (before generating the rest), MVV-LVA captures, two killer moves per
+  ply, history heuristic (with a penalty for quiet moves that failed), losing captures last.
+- Pruning: null move, reverse futility, razoring, futility, late move pruning, late move
+  reductions, internal iterative reduction. Check extension.
+- ATTACK_RELATION and LINE (position.py) skip most of the "is a king attacked?" tests.
 - Draws: repetition (one earlier occurrence counts inside the search) and the 50-move rule.
 
 Time: `search()` takes a hard limit (never exceeded: the search aborts mid-iteration and returns
@@ -213,7 +218,7 @@ class Searcher:
         if in_check:
             depth += 1
         if depth <= 0:
-            return self.quiesce(pos, alpha, beta, ply, False)
+            return self.quiesce(pos, alpha, beta, ply)
 
         key = pos.hash
         entry = self.tt.get(key)
@@ -243,12 +248,12 @@ class Searcher:
                 return static_eval
             # Razoring: far below alpha near the leaves, only captures could help.
             if depth <= RAZOR_DEPTH and static_eval + RAZOR_MARGIN * depth <= alpha:
-                score = self.quiesce(pos, alpha, beta, ply, False)
+                score = self.quiesce(pos, alpha, beta, ply)
                 if score <= alpha:
                     return score
             # Futility: quiet moves won't bring the score up to alpha (used in the move loop).
-            futile = (depth <= FUTILITY_DEPTH and alpha > -MATE_BOUND
-                      and static_eval + FUTILITY_MARGIN + FUTILITY_PER_PLY * depth <= alpha)
+            futile_score = static_eval + FUTILITY_MARGIN + FUTILITY_PER_PLY * depth
+            futile = depth <= FUTILITY_DEPTH and futile_score <= alpha and alpha > -MATE_BOUND
             # Null move: if passing still beats beta, a real move will too.
             if (allow_null and depth >= 3 and static_eval >= beta
                     and pos.has_non_pawn_material(side)):
@@ -289,7 +294,11 @@ class Searcher:
             quiet = board[to_sq] == EMPTY and (not special or special >> 3 and special >> 3 != EN_PASSANT)
             if (quiet and legal and best_score > -MATE_BOUND and (futile or legal >= lmp_count)
                     and not king_relation[to_sq] & ATTACK_BIT[board[from_sq]]):
-                continue  # futility and late move pruning (moves that may give check stay)
+                # Futility and late move pruning (moves that may give check stay). A skipped
+                # futile move might be worth up to futile_score, so the bound must allow for it.
+                if futile and futile_score > best_score:
+                    best_score = futile_score
+                continue
             make(move)
             # Only king moves, evasions, en passant and pieces on a line with the king can
             # leave the king attacked.
@@ -317,7 +326,8 @@ class Searcher:
                                 reduction = 0
                             elif reduction > depth - 2:
                                 reduction = depth - 2
-                    score = -self.negamax(pos, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, True, gives_check)
+                    score = -self.negamax(pos, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, True,
+                                          gives_check)
                     if score > alpha and reduction:
                         score = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, True, gives_check)
                     if alpha < score < beta:
@@ -367,7 +377,7 @@ class Searcher:
         self.tt[key] = (depth, flag, stored, best_move)
         return best_score
 
-    def quiesce(self, pos, alpha, beta, ply, in_check):
+    def quiesce(self, pos, alpha, beta, ply):
         self.nodes += 1
         if self.nodes & 2047 == 0:
             self.check_time()
@@ -398,6 +408,7 @@ class Searcher:
 
         board = pos.board
         side = pos.side
+        best = stand_pat
         scored = []
         enemy_pawn = -side
         ahead = 10 * side
@@ -408,7 +419,10 @@ class Searcher:
             if move >> 14 & 7:
                 gain += ORDER_VALUE[QUEEN] - ORDER_VALUE[PAWN]
             # Delta pruning: even winning this piece for free can't raise alpha.
-            if stand_pat + gain + DELTA_MARGIN <= alpha:
+            limit = stand_pat + gain + DELTA_MARGIN
+            if limit <= alpha:
+                if limit > best:
+                    best = limit  # keeps the stored upper bound honest about the skipped move
                 continue
             attacker = ORDER_VALUE[board[move & 127] * side]
             # Skip captures that lose material: a bigger piece takes something defended by a pawn.
@@ -427,12 +441,11 @@ class Searcher:
         own_line = LINE[own_king]
         enemy_king = kings[-side]
         king_relation = ATTACK_RELATION[enemy_king]
-        best = stand_pat
         for _, move in scored:
             make(move)
             from_sq = move & 127
             line = own_line[from_sq]
-            if (is_attacked(kings[side], -side) if in_check or from_sq == own_king or move >> 17
+            if (is_attacked(kings[side], -side) if from_sq == own_king or move >> 17
                     else line is not None and line_attacked(line, -side)):
                 unmake()
                 continue
@@ -446,7 +459,7 @@ class Searcher:
                     # makes this one ply).
                     score = -self.negamax(pos, 0, -beta, -alpha, ply + 1, False, True)
                 else:
-                    score = -self.quiesce(pos, -beta, -alpha, ply + 1, False)
+                    score = -self.quiesce(pos, -beta, -alpha, ply + 1)
             finally:
                 unmake()
             if score > best:
