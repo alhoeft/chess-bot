@@ -55,6 +55,40 @@ PIECES_OF = {
     BLACK: frozenset(range(-6, 0)),
 }
 
+# Empty-board attack relation between a king square and another square, one bit per kind of
+# attacker: ATTACK_RELATION[king][sq] & ATTACK_BIT[piece] is nonzero if that piece on sq would
+# attack the king with nothing in between. Search uses it to skip most is_attacked() calls:
+# a piece that is not on a line with its own king can't be pinned, and a move whose squares
+# have no relation to the enemy king can't give check.
+ON_LINE = 1 << QUEEN
+ATTACK_BIT = [0] * 13
+for _piece in (PAWN, KNIGHT, BISHOP, ROOK, QUEEN):
+    ATTACK_BIT[_piece] = ATTACK_BIT[-_piece] = 1 << _piece
+ATTACK_BIT[-PAWN] = 1  # pawns of the two sides attack in opposite directions
+
+
+def _attack_relation(king):
+    relation = [0] * 120
+    if king not in SQUARES:
+        return relation
+    for steps, bit in ((BISHOP_STEPS, 1 << BISHOP), (ROOK_STEPS, 1 << ROOK)):
+        for step in steps:
+            sq = king + step
+            while sq in SQUARES:
+                relation[sq] = bit | ON_LINE
+                sq += step
+    for side in (WHITE, BLACK):
+        for sq in (king - 10 * side - 1, king - 10 * side + 1):
+            if sq in SQUARES:
+                relation[sq] |= ATTACK_BIT[PAWN * side]
+    for step in KNIGHT_STEPS:
+        if king + step in SQUARES:
+            relation[king + step] |= 1 << KNIGHT
+    return relation
+
+
+ATTACK_RELATION = [_attack_relation(king) for king in range(120)]
+
 START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
 
 # Zobrist keys: ZOBRIST[piece][square] (negative pieces wrap to the end of the list),

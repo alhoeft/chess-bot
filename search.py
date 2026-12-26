@@ -15,7 +15,8 @@ iterations, longer when the best move just changed or the score dropped.
 import time
 
 from evaluation import evaluate
-from position import EMPTY, EN_PASSANT, PAWN, QUEEN, move_to_uci
+from position import (ATTACK_BIT, ATTACK_RELATION, EMPTY, EN_PASSANT, ON_LINE, PAWN, QUEEN,
+                      move_to_uci)
 
 INF = 1_000_000
 MATE = 100_000
@@ -117,11 +118,11 @@ class Searcher:
 
     def aspiration(self, position, depth, previous):
         if depth < 4 or abs(previous) > MATE_BOUND:
-            return self.negamax(position, depth, -INF, INF, 0, True)
+            return self.negamax(position, depth, -INF, INF, 0, True, position.in_check())
         window = 40
         alpha, beta = previous - window, previous + window
         while True:
-            score = self.negamax(position, depth, alpha, beta, 0, True)
+            score = self.negamax(position, depth, alpha, beta, 0, True, position.in_check())
             if score <= alpha:
                 alpha = max(-INF, alpha - window)
             elif score >= beta:
@@ -153,7 +154,7 @@ class Searcher:
 
     # ---- Search --------------------------------------------------------------
 
-    def negamax(self, pos, depth, alpha, beta, ply, allow_null):
+    def negamax(self, pos, depth, alpha, beta, ply, allow_null, in_check):
         self.nodes += 1
         if self.nodes & 2047 == 0:
             self.check_time()
@@ -163,7 +164,7 @@ class Searcher:
         side = pos.side
 
         if not root:
-            if pos.halfmove >= 100 or pos.is_repetition():
+            if pos.halfmove >= 4 and (pos.halfmove >= 100 or pos.is_repetition()):
                 return 0
             # Mate distance pruning: no line from here beats a mate already found closer to the root.
             if alpha < -MATE + ply:
@@ -175,11 +176,10 @@ class Searcher:
             if ply >= MAX_PLY:
                 return evaluate(pos)
 
-        in_check = pos.is_attacked(pos.kings[side], -side)
         if in_check:
             depth += 1
         if depth <= 0:
-            return self.quiesce(pos, alpha, beta, ply)
+            return self.quiesce(pos, alpha, beta, ply, False)
 
         key = pos.hash
         entry = self.tt.get(key)
@@ -206,7 +206,7 @@ class Searcher:
                 reduction = 3 + depth // 6
                 pos.make_null()
                 try:
-                    score = -self.negamax(pos, depth - 1 - reduction, -beta, -beta + 1, ply + 1, False)
+                    score = -self.negamax(pos, depth - 1 - reduction, -beta, -beta + 1, ply + 1, False, False)
                 finally:
                     pos.unmake_null()
                 if score >= beta:
@@ -221,33 +221,45 @@ class Searcher:
         is_attacked = pos.is_attacked
         kings = pos.kings
 
+        own_king = kings[side]
+        own_line = ATTACK_RELATION[own_king]
+        king_relation = ATTACK_RELATION[kings[-side]]
+
         best_score = -INF
         best_move = 0
         original_alpha = alpha
         legal = 0
         for move in moves:
+            from_sq = move & 127
             to_sq = move >> 7 & 127
-            quiet = board[to_sq] == EMPTY and not move >> 14 & 7 and move >> 17 != EN_PASSANT
+            special = move >> 14  # promotion, en passant, castling or double push
+            quiet = board[to_sq] == EMPTY and (not special or special >> 3 and special >> 3 != EN_PASSANT)
             make(move)
-            if is_attacked(kings[side], -side):
+            # Only king moves, evasions, en passant and pieces on a line with the king can
+            # leave the king attacked.
+            if ((in_check or from_sq == own_king or own_line[from_sq] & ON_LINE or special)
+                    and is_attacked(kings[side], -side)):
                 unmake()
                 continue
+            gives_check = ((king_relation[to_sq] & ATTACK_BIT[board[to_sq]]
+                            or king_relation[from_sq] & ON_LINE or special)
+                           and is_attacked(kings[-side], side))
             legal += 1
             try:
                 if legal == 1:
-                    score = -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, True)
+                    score = -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, True, gives_check)
                 else:
                     reduction = 0
                     if depth >= 3 and legal > 3 and quiet and not in_check and move != killers[0] \
                             and move != killers[1]:
                         reduction = 1 if legal < 8 else 2
-                        if reduction and is_attacked(kings[-side], side):
+                        if gives_check:
                             reduction = 0  # don't reduce checks
-                    score = -self.negamax(pos, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, True)
+                    score = -self.negamax(pos, depth - 1 - reduction, -alpha - 1, -alpha, ply + 1, True, gives_check)
                     if score > alpha and reduction:
-                        score = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, True)
+                        score = -self.negamax(pos, depth - 1, -alpha - 1, -alpha, ply + 1, True, gives_check)
                     if alpha < score < beta:
-                        score = -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, True)
+                        score = -self.negamax(pos, depth - 1, -beta, -alpha, ply + 1, True, gives_check)
             finally:
                 unmake()
 
@@ -286,7 +298,7 @@ class Searcher:
         self.tt[key] = (depth, flag, stored, best_move)
         return best_score
 
-    def quiesce(self, pos, alpha, beta, ply):
+    def quiesce(self, pos, alpha, beta, ply, in_check):
         self.nodes += 1
         if self.nodes & 2047 == 0:
             self.check_time()
@@ -320,14 +332,23 @@ class Searcher:
         unmake = pos.unmake
         is_attacked = pos.is_attacked
         kings = pos.kings
+        own_king = kings[side]
+        own_line = ATTACK_RELATION[own_king]
+        king_relation = ATTACK_RELATION[kings[-side]]
         best = stand_pat
         for _, move in scored:
             make(move)
-            if is_attacked(kings[side], -side):
+            from_sq = move & 127
+            if ((in_check or from_sq == own_king or own_line[from_sq] & ON_LINE or move >> 17)
+                    and is_attacked(kings[side], -side)):
                 unmake()
                 continue
+            to_sq = move >> 7 & 127
+            gives_check = ((king_relation[to_sq] & ATTACK_BIT[board[to_sq]]
+                            or king_relation[from_sq] & ON_LINE or move >> 17)
+                           and is_attacked(kings[-side], side))
             try:
-                score = -self.quiesce(pos, -beta, -alpha, ply + 1)
+                score = -self.quiesce(pos, -beta, -alpha, ply + 1, gives_check)
             finally:
                 unmake()
             if score > best:
